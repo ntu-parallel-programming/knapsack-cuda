@@ -150,7 +150,9 @@ whole test suite as a correctness gate (including the CUDA tests) and then runs 
 (`a`, `b`, `cpu_scaling`). The baselines and our CUDA kernels run in two separate processes, so a
 crash in our kernels cannot affect the baseline rows (`--single-process` turns this off). If a
 kernel fault breaks the CUDA context, the failing configuration is recorded as `error` and the CUDA
-process is restarted with `--resume` (at most 30 times), so the remaining configurations still run. There is no overall time limit. Expect several hours, so an
+process is restarted with `--resume`, so the remaining configurations still run. The restarted
+process records the ops that depend on the failing one and the larger sizes of its series as
+`skipped_fault` instead of running them again. There is no overall time limit. Expect several hours, so an
 overnight run is the intended use. Results go to `results/<device-tag>/` (e.g.
 `results/rtx4090/`). Commit that directory afterwards.
 
@@ -173,7 +175,8 @@ uv run python scripts/run_benchmarks.py --help        # all options, without the
 
 `--resume` keeps existing rows and runs only missing ones, also after a crash that left a
 truncated CSV record. With `--retry STATUS,...` (together with `--resume` or `--backends`) it also
-re-runs rows with those statuses. Results files are only rewritten when rows are dropped, and then
+re-runs rows with those statuses (after fixing a kernel fault, `--retry error,skipped_fault` re-runs
+the faulting rows and everything skipped because of them). Results files are only rewritten when rows are dropped, and then
 atomically, so an interrupted restart cannot lose them.
 `--backends NAME,...` without `--resume` replaces only the rows of those backends and keeps
 every other backend's rows, so new backends (e.g. the CUDA extension) are added to an existing
@@ -208,7 +211,9 @@ hidden-layer forward and backward pass). gamma = 5 throughout (the paper's value
 * Guards keep a run bounded: configurations whose estimated memory (DP tables plus a measured
   per-backend headroom) exceeds 80% of free memory are
   recorded as `oom_predicted`. A call over `--max-call-seconds` (60 s) is recorded as
-  `timeout_single` and larger configurations of that series as `skipped_time`.
+  `timeout_single` and larger configurations of that series as `skipped_time`. After a kernel
+  fault, the ops that depend on the failing one and larger configurations of its series are
+  recorded as `skipped_fault`.
 * Each row records the max absolute error of the op's output against `numba_opt` FP64
   (`max_abs_err_*`, empty when the reference would be too large).
 * Speedups are computed only on configurations that both implementations measured. Nothing is
@@ -228,7 +233,7 @@ is stored.
 |---|---|
 | `suite, backend, device, dtype, threads` | what ran (`threads` empty for GPU backends) |
 | `constraint, regularizer, op, batch, n, capacity, num_samples, gamma, seed` | the case |
-| `status` | `ok`, `timeout_single`, `skipped_time`, `oom_predicted`, `oom`, `unavailable` or `error` (details in `error`) |
+| `status` | `ok`, `timeout_single`, `skipped_time`, `oom_predicted`, `oom`, `unavailable`, `error` or `skipped_fault` (details in `error`) |
 | `repeats, median_ms, p10_ms, p90_ms, mean_ms, std_ms` | timing statistics over the timed calls |
 | `compile_ms` | first-call overhead (JIT / warmup) |
 | `est_table_bytes` | estimated peak memory of the op (backend-specific model, checked against measurements in `tests/test_memory_model.py`) |

@@ -14,7 +14,10 @@ from knapsack_cuda.bench.runner import STATUSES, CudaContextLost, run
 # Exit code of a run whose CUDA context was lost (EX_TEMPFAIL): the parent
 # relaunches that backend group with --resume.
 EXIT_CONTEXT_LOST = 75
-MAX_RELAUNCHES = 30
+# Every relaunch makes progress (the faulting row is written first, and the
+# resumed run skips whatever depends on it), so this only guards against a
+# runaway loop.
+MAX_RELAUNCHES = 200
 from knapsack_cuda.bench.suites import SUITES
 
 
@@ -63,6 +66,19 @@ def _cuda_misconfigured(device: str, backends: set[str] | None) -> str | None:
     return None
 
 
+def _without_retry(argv: list[str]) -> list[str]:
+    """argv minus --retry: a relaunch must keep the error row its predecessor wrote."""
+    out, skip_next = [], False
+    for token in argv:
+        if skip_next:
+            skip_next = False
+        elif token == "--retry":
+            skip_next = True
+        elif not token.startswith("--retry="):
+            out.append(token)
+    return out
+
+
 def _run_isolated(argv: list[str]) -> int:
     """Baselines first, then our CUDA kernels, each in its own process.
 
@@ -76,10 +92,12 @@ def _run_isolated(argv: list[str]) -> int:
         relaunches = 0
         # The failing row was written before the child exited, so a resumed
         # child continues after it. Bounded in case every case keeps faulting.
+        relaunch = [sys.executable, "-m", "knapsack_cuda.bench.cli", *_without_retry(argv), "--backends",
+                    ",".join(group), "--single-process", "--resume"]  # fmt: skip
         while code == EXIT_CONTEXT_LOST and relaunches < MAX_RELAUNCHES:
             relaunches += 1
             print(f"CUDA context lost in {','.join(group)}: resuming in a new process ({relaunches}/{MAX_RELAUNCHES})")
-            code = subprocess.run([*cmd, "--resume"]).returncode
+            code = subprocess.run(relaunch).returncode
         if code and not first_failure:
             first_failure = code
     return first_failure

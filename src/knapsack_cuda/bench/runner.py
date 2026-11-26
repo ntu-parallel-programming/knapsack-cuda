@@ -39,8 +39,14 @@ KEY_COLUMNS = [
     "suite", "backend", "device", "dtype", "threads", "constraint",
     "regularizer", "op", "batch", "n", "capacity", "num_samples",
 ]  # fmt: skip
-STATUSES = ("ok", "timeout_single", "skipped_time", "oom_predicted", "oom", "unavailable", "error")
+STATUSES = ("ok", "timeout_single", "skipped_time", "oom_predicted", "oom", "unavailable", "error", "skipped_fault")
 UPSTREAM = {"layer": "value", "sample": "value", "vjp": "layer"}
+# Error rows written just before a process stopped because its CUDA context broke.
+CONTEXT_LOST_PREFIX = "CUDA context lost: "
+# Ops whose computation includes another op (a fault in the latter recurs in the former).
+FAULT_DEPENDS = {
+    "value": (), "layer": ("value",), "sample": ("value",), "vjp": ("value", "layer"), "step": ("value", "layer", "vjp"),
+}  # fmt: skip
 ERROR_COLUMN = {"value": "max_abs_err_value", "layer": "max_abs_err_y", "vjp": "max_abs_err_vjp", "step": "max_abs_err_vjp"}
 REFERENCE_VARIANT = Variant("numba_opt", "cpu", "float64", None)
 
@@ -116,6 +122,49 @@ def _case_key(case: Case) -> tuple[str, ...]:
         "capacity": case.capacity, "num_samples": case.num_samples,
     }  # fmt: skip
     return tuple(str(values[c]) for c in KEY_COLUMNS)
+
+
+def _group_strings(backend, device, dtype, threads, constraint, regularizer, batch, n, capacity) -> tuple[str, ...]:
+    return tuple(str(x) for x in (backend, device, dtype, threads, constraint, regularizer, batch, n, capacity))
+
+
+def _series_strings(suite, backend, device, dtype, threads, constraint, regularizer, op, num_samples) -> tuple[str, ...]:
+    return tuple(str(x) for x in (suite, backend, device, dtype, threads, constraint, regularizer, op, num_samples))
+
+
+def _case_strings(case: Case) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    v = case.variant
+    threads = "" if v.threads is None else v.threads
+    group = _group_strings(v.backend, v.device, v.dtype, threads, case.constraint, case.regularizer, case.batch,
+                           case.n, case.capacity)  # fmt: skip
+    series = _series_strings(case.suite, v.backend, v.device, v.dtype, threads, case.constraint, case.regularizer,
+                             case.op, case.num_samples)  # fmt: skip
+    return group, series
+
+
+class FaultMemory:
+    """Faults recorded by earlier processes, so a resumed run does not re-trigger them."""
+
+    def __init__(self) -> None:
+        self.faulted_ops: dict[tuple[str, ...], set[str]] = {}
+        self.skipper = SeriesSkipper()
+
+    @classmethod
+    def from_csv(cls, path: Path) -> FaultMemory:
+        memory = cls()
+        if not path.exists() or path.stat().st_size == 0:
+            return memory
+        with path.open(newline="") as f:
+            for r in csv.DictReader(f):
+                if r["status"] != "error" or not r["error"].startswith(CONTEXT_LOST_PREFIX):
+                    continue
+                group = _group_strings(r["backend"], r["device"], r["dtype"], r["threads"], r["constraint"],
+                                       r["regularizer"], r["batch"], r["n"], r["capacity"])  # fmt: skip
+                memory.faulted_ops.setdefault(group, set()).add(r["op"])
+                series = _series_strings(r["suite"], r["backend"], r["device"], r["dtype"], r["threads"],
+                                         r["constraint"], r["regularizer"], r["op"], r["num_samples"])  # fmt: skip
+                memory.skipper.mark_slow(series, (int(r["batch"]), int(r["n"]), int(r["capacity"])))
+        return memory
 
 
 def _base_row(case: Case, run_id: str, itemsize: int, tables: float | None = None) -> dict:
@@ -257,6 +306,7 @@ def run_cases(
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     run_id = run_id or new_run_id()
     done = _repair_and_read_keys(out_csv, retry=set(retry)) if resume else set()
+    faults = FaultMemory.from_csv(out_csv) if resume else FaultMemory()
     if not resume or not out_csv.exists() or out_csv.stat().st_size == 0:
         with out_csv.open("w", newline="") as f:
             csv.writer(f).writerow(CSV_COLUMNS)
@@ -290,11 +340,11 @@ def run_cases(
 
         for _, group_iter in itertools.groupby(todo, key=_group_key):
             group = list(group_iter)
-            _run_group(group, emit, backends, skipper, reference, run_id, max_call_s, mem_fraction, min_total_s)
+            _run_group(group, emit, backends, skipper, reference, run_id, max_call_s, mem_fraction, min_total_s, faults)
     return counts
 
 
-def _run_group(group, emit, backends, skipper, reference, run_id, max_call_s, mem_fraction, min_total_s):
+def _run_group(group, emit, backends, skipper, reference, run_id, max_call_s, mem_fraction, min_total_s, faults):
     first = group[0]
     variant = first.variant
     itemsize = 4 if variant.dtype == "float32" else 8
@@ -318,6 +368,8 @@ def _run_group(group, emit, backends, skipper, reference, run_id, max_call_s, me
     cuda = variant.device == "cuda"
     outputs: dict[str, object] = {}  # op -> last output (DPState or array)
     status_by_op: dict[str, str] = {}
+    for faulted in faults.faulted_ops.get(_case_strings(first)[0], ()):
+        status_by_op[faulted] = "faulted"
     inputs = z = None
 
     try:
@@ -327,7 +379,12 @@ def _run_group(group, emit, backends, skipper, reference, run_id, max_call_s, me
             upstream = UPSTREAM.get(op)
             failure = None
             fn = None
-            if skipper.should_skip(case.series(), case.size()):
+            lost_after_measuring = False
+            if faults.skipper.should_skip(_case_strings(case)[1], case.size()):
+                row.update(status="skipped_fault", error="a smaller config of this series lost the CUDA context")
+            elif any(status_by_op.get(d) in ("faulted", "skipped_fault") for d in FAULT_DEPENDS[op]):
+                row.update(status="skipped_fault", error="an op this one depends on lost the CUDA context")
+            elif skipper.should_skip(case.series(), case.size()):
                 row.update(status="skipped_time", error="a smaller config of this series exceeded the time limit")
             elif upstream and status_by_op.get(upstream) in ("timeout_single", "skipped_time"):
                 row.update(status="skipped_time", error=f"upstream op {upstream!r} exceeded the time limit")
@@ -368,6 +425,7 @@ def _run_group(group, emit, backends, skipper, reference, run_id, max_call_s, me
                             _fill_errors(row, op, backend, outputs, reference, problem, case, z_np)
                         except Exception:  # noqa: BLE001 - accuracy is optional, the timing stands
                             gc.collect()
+                            lost_after_measuring = not _device_alive(variant.device)
                 except Exception as exc:  # noqa: BLE001 - every failure becomes a row
                     failure = ("oom", type(exc).__name__) if _is_oom(exc) else ("error", f"{type(exc).__name__}: {exc}")
                 if failure is not None:
@@ -376,9 +434,15 @@ def _run_group(group, emit, backends, skipper, reference, run_id, max_call_s, me
                     outputs.clear()
                     row.update(status=failure[0], error=_one_line(failure[1]))
                     if failure[0] == "error" and not _device_alive(variant.device):
-                        emit(row)  # keep the failing row, then stop: every later CUDA call would fail
+                        # Keep the failing row, marked so a resumed run skips what depends on it,
+                        # then stop: every later CUDA call in this process would fail.
+                        row["error"] = _one_line(CONTEXT_LOST_PREFIX + failure[1])
+                        emit(row)
                         raise CudaContextLost(row["error"])
                     _safe_release(variant.device)
+                if lost_after_measuring:
+                    emit(row)  # the measurement itself completed
+                    raise CudaContextLost("lost after measuring the previous config")
             fn = None
             status_by_op.setdefault(op, row["status"])
             emit(row)
@@ -386,6 +450,9 @@ def _run_group(group, emit, backends, skipper, reference, run_id, max_call_s, me
         outputs.clear()
         del inputs, z
         _safe_release(variant.device)
+    # A sticky error swallowed above must stop this process here, not be blamed on the next config.
+    if not _device_alive(variant.device):
+        raise CudaContextLost("lost while finishing a config")
 
 
 def _ensure_upstream(op, backend, inputs, case, outputs) -> None:

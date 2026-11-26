@@ -515,3 +515,67 @@ def test_context_loss_exit_code(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli_module, "run", lost)
     assert cli.main(["--suite", "quick", "--device", "cpu", "--out", str(tmp_path), "--single-process"]) == cli_module.EXIT_CONTEXT_LOST
+
+
+def test_relaunch_drops_retry(tmp_path, monkeypatch):
+    """A relaunch must not retry (and re-run) the error row its predecessor just wrote."""
+    from knapsack_cuda.bench.cli import EXIT_CONTEXT_LOST
+
+    calls = _fake_children(monkeypatch, [0, EXIT_CONTEXT_LOST, 0])
+    argv = ["--suite", "quick", "--device", "cpu", "--out", str(tmp_path), "--resume", "--retry", "error"]
+    assert cli.main(argv) == 0
+    assert "--retry" in calls[1]
+    assert "--retry" not in calls[2] and "--resume" in calls[2]
+
+
+def test_relaunch_budget_allows_many_faulting_series(tmp_path, monkeypatch):
+    from knapsack_cuda.bench.cli import EXIT_CONTEXT_LOST
+
+    codes = [0] + [EXIT_CONTEXT_LOST] * 40 + [0]
+    calls = _fake_children(monkeypatch, codes)
+    assert cli.main(["--suite", "quick", "--device", "cpu", "--out", str(tmp_path)]) == 0
+    assert len(calls) == len(codes)
+
+
+def test_resume_skips_what_depends_on_a_faulted_row(tmp_path, monkeypatch):
+    """After a lost context, the resumed run must not re-trigger the fault via dependent ops or larger sizes."""
+    from knapsack_cuda.bench import runner
+
+    variant = Variant("numba_opt", "cpu", "float64", 1)
+    ops = ("value", "layer", "sample", "vjp", "step")
+    cases = [c for size in ((1, 10), (4, 10)) for op in ops for c in small_cases(op, sizes=(size,), variant=variant)]
+    out = tmp_path / "x.csv"
+    kwargs = dict(max_call_s=60, mem_fraction=0.8, min_total_s=0.0, run_id="r", log=lambda *_: None)
+
+    def factory(inner):
+        def value(inputs, regularizer, gamma):
+            raise RuntimeError("CUDA error: an illegal memory access was encountered")
+
+        return _WrappedBackend(inner, value=value)
+
+    with monkeypatch.context() as m:
+        _patch_backend(m, factory)
+        m.setattr(runner, "_device_alive", lambda device: False)
+        with pytest.raises(runner.CudaContextLost):
+            run_cases(cases, out, resume=False, **kwargs)
+    first = read_rows(out)
+    assert len(first) == 1 and first[0]["error"].startswith("CUDA context lost")
+
+    run_cases(cases, out, resume=True, **kwargs)  # healthy backend now
+    rows = {(r["op"], r["batch"]): r["status"] for r in read_rows(out)}
+    assert rows[("value", "1")] == "error"
+    for op in ("layer", "sample", "vjp", "step"):
+        assert rows[(op, "1")] == "skipped_fault", op
+    assert rows[("value", "4")] == "skipped_fault"  # larger size of the faulted series
+
+
+def test_context_loss_found_after_a_group_is_not_blamed_on_the_next(tmp_path, monkeypatch):
+    from knapsack_cuda.bench import runner
+
+    monkeypatch.setattr(runner, "_device_alive", lambda device: False)
+    out = tmp_path / "x.csv"
+    cases = small_cases(sizes=((1, 10), (4, 10)), variant=Variant("numba_opt", "cpu", "float64", 1))
+    with pytest.raises(runner.CudaContextLost):
+        run_cases(cases, out, resume=False, max_call_s=60, mem_fraction=0.8, min_total_s=0.0, run_id="r", log=lambda *_: None)
+    rows = read_rows(out)
+    assert [(r["batch"], r["status"]) for r in rows] == [("1", "ok")]
