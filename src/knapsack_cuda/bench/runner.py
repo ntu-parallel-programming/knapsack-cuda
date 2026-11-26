@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import gc
+import io
 import itertools
 import json
 import math
@@ -31,7 +32,7 @@ CSV_COLUMNS = [
     "batch", "n", "capacity", "num_samples", "threads", "gamma", "seed",
     "status", "error", "repeats", "median_ms", "p10_ms", "p90_ms", "mean_ms",
     "std_ms", "compile_ms", "est_table_bytes", "peak_mem_bytes",
-    "max_abs_err_value", "max_abs_err_y", "max_abs_err_vjp", "run_id",
+    "max_abs_err_value", "max_abs_err_y", "max_abs_err_vjp", "backend_config", "run_id",
 ]  # fmt: skip
 KEY_COLUMNS = [
     "suite", "backend", "device", "dtype", "threads", "constraint",
@@ -48,25 +49,42 @@ REFERENCE_VARIANT = Variant("numba_opt", "cpu", "float64", None)
 # ----------------------------------------------------------------------------
 
 
-def _repair_and_read_keys(path: Path) -> set[tuple[str, ...]]:
-    """Drop a truncated last line (interrupted run) and return finished keys."""
+def _one_line(text: str, limit: int = 500) -> str:
+    """Collapse whitespace so every CSV record stays on one physical line."""
+    return " ".join(str(text).split())[:limit]
+
+
+def _repair_and_read_keys(
+    path: Path, retry: set[str] | frozenset[str] = frozenset(), drop_backends: set[str] | frozenset[str] = frozenset()
+) -> set[tuple[str, ...]]:
+    """Repair an interrupted CSV and return the keys of rows to keep.
+
+    Records are parsed with the csv module (not line by line), a trailing
+    incomplete record is dropped, and rows whose status is in ``retry`` or
+    whose backend is in ``drop_backends`` are removed so they run again.
+    """
     if not path.exists() or path.stat().st_size == 0:
         return set()
     text = path.read_text()
-    lines = text.splitlines(keepends=True)
-    if lines and not lines[-1].endswith("\n"):
-        lines = lines[:-1]
-    rows = list(csv.reader(lines))
-    if not rows or rows[0] != CSV_COLUMNS:
+    records = list(csv.reader(io.StringIO(text, newline="")))
+    if text and not text.endswith("\n"):
+        records = records[:-1]  # the last record was cut mid-write
+    if not records or records[0] != CSV_COLUMNS:
         raise ValueError(f"{path} does not have the expected header; refusing to resume")
-    good = [lines[0]] + [line for line, row in zip(lines[1:], rows[1:]) if len(row) == len(CSV_COLUMNS)]
-    if len(good) != len(lines) or len(lines) != len(text.splitlines(keepends=True)):
-        path.write_text("".join(good))
-    keys = set()
-    with path.open(newline="") as f:
-        for row in csv.DictReader(f):
-            keys.add(tuple(row[c] for c in KEY_COLUMNS))
-    return keys
+    status_at, backend_at = CSV_COLUMNS.index("status"), CSV_COLUMNS.index("backend")
+    kept = [
+        r
+        for r in records[1:]
+        if len(r) == len(CSV_COLUMNS) and r[status_at] not in retry and r[backend_at] not in drop_backends
+    ]
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(CSV_COLUMNS)
+    writer.writerows(kept)
+    if buffer.getvalue() != text:
+        path.write_text(buffer.getvalue())
+    key_at = [CSV_COLUMNS.index(c) for c in KEY_COLUMNS]
+    return {tuple(r[i] for i in key_at) for r in kept}
 
 
 def _case_key(case: Case) -> tuple[str, ...]:
@@ -80,7 +98,7 @@ def _case_key(case: Case) -> tuple[str, ...]:
     return tuple(str(values[c]) for c in KEY_COLUMNS)
 
 
-def _base_row(case: Case, run_id: str, itemsize: int) -> dict:
+def _base_row(case: Case, run_id: str, itemsize: int, tables: float | None = None) -> dict:
     v = case.variant
     row = {c: "" for c in CSV_COLUMNS}
     row.update(
@@ -88,7 +106,7 @@ def _base_row(case: Case, run_id: str, itemsize: int) -> dict:
         constraint=case.constraint, regularizer=case.regularizer, op=case.op,
         batch=case.batch, n=case.n, capacity=case.capacity, num_samples=case.num_samples,
         threads="" if v.threads is None else v.threads, gamma=case.gamma, seed=case.seed,
-        est_table_bytes=table_bytes(case.op, case.batch, case.n, case.capacity, itemsize),
+        est_table_bytes=table_bytes(case.op, case.batch, case.n, case.capacity, itemsize, tables),
         run_id=run_id,
     )  # fmt: skip
     return row
@@ -179,13 +197,18 @@ def run_cases(
     min_total_s: float = 0.5,
     reference_max_cells: int = 500_000_000,
     run_id: str | None = None,
+    retry: set[str] | frozenset[str] = frozenset(),
     log: Callable[[str], None] = print,
 ) -> dict[str, int]:
-    """Run ``cases`` and append rows to ``out_csv``. Returns status counts."""
+    """Run ``cases`` and append rows to ``out_csv``. Returns status counts.
+
+    With ``resume``, rows already in the file are kept and skipped, except
+    rows whose status is in ``retry``, which are removed and run again.
+    """
     out_csv = Path(out_csv)
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     run_id = run_id or new_run_id()
-    done = _repair_and_read_keys(out_csv) if resume else set()
+    done = _repair_and_read_keys(out_csv, retry=set(retry)) if resume else set()
     if not resume or not out_csv.exists() or out_csv.stat().st_size == 0:
         with out_csv.open("w", newline="") as f:
             csv.writer(f).writerow(CSV_COLUMNS)
@@ -237,7 +260,7 @@ def _run_group(group, emit, backends, skipper, reference, run_id, max_call_s, me
     if isinstance(backend, BackendUnavailable):
         for case in group:
             row = _base_row(case, run_id, itemsize)
-            row.update(status="unavailable", error=str(backend))
+            row.update(status="unavailable", error=_one_line(backend))
             emit(row)
         return
 
@@ -251,15 +274,20 @@ def _run_group(group, emit, backends, skipper, reference, run_id, max_call_s, me
 
     try:
         for case in group:
-            row = _base_row(case, run_id, itemsize)
+            row = _base_row(case, run_id, itemsize, backend.resident_tables(case.op))
             op = case.op
             upstream = UPSTREAM.get(op)
+            failure = None
+            fn = None
             if skipper.should_skip(case.series(), case.size()):
                 row.update(status="skipped_time", error="a smaller config of this series exceeded the time limit")
             elif upstream and status_by_op.get(upstream) in ("timeout_single", "skipped_time"):
                 row.update(status="skipped_time", error=f"upstream op {upstream!r} exceeded the time limit")
             elif int(row["est_table_bytes"]) > budget:
-                row.update(status="oom_predicted", error=f"needs ~{int(row['est_table_bytes']) / 2**30:.2f} GiB, budget {budget / 2**30:.2f} GiB")
+                row.update(
+                    status="oom_predicted",
+                    error=f"needs about {int(row['est_table_bytes']) / 2**30:.2f} GiB, budget {budget / 2**30:.2f} GiB",
+                )
             else:
                 try:
                     if inputs is None:
@@ -275,21 +303,28 @@ def _run_group(group, emit, backends, skipper, reference, run_id, max_call_s, me
                         fn, synchronize=backend.synchronize, cuda=cuda, max_call_s=max_call_s, min_total_s=min_total_s
                     )
                     _fill_timing(row, result)
+                    row["backend_config"] = backend.describe(op)
+                    row["status"] = "ok"
                     if cuda:
-                        row["peak_mem_bytes"] = torch.cuda.max_memory_allocated()
+                        peak = torch.cuda.max_memory_allocated()
+                        row["peak_mem_bytes"] = peak
+                        if peak > torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory:
+                            # Windows drivers may spill to system memory instead of failing.
+                            row.update(status="oom", error="peak memory exceeded device memory (driver system-memory fallback)")
                     if result.timed_out:
                         row["status"] = "timeout_single"
                         skipper.mark_slow(case.series(), case.size())
-                    else:
-                        row["status"] = "ok"
-                    _fill_errors(row, op, backend, outputs, reference, problem, case, z_np)
+                    if row["status"] == "ok":
+                        _fill_errors(row, op, backend, outputs, reference, problem, case, z_np)
                 except Exception as exc:  # noqa: BLE001 - every failure becomes a row
+                    failure = ("oom", type(exc).__name__) if _is_oom(exc) else ("error", f"{type(exc).__name__}: {exc}")
+                if failure is not None:
+                    # Outside the except block, so the traceback no longer pins the failed frames.
+                    fn = None
                     outputs.clear()
-                    if _is_oom(exc):
-                        row.update(status="oom", error=type(exc).__name__)
-                    else:
-                        row.update(status="error", error=f"{type(exc).__name__}: {exc}"[:500])
                     _release_device_memory(variant.device)
+                    row.update(status=failure[0], error=_one_line(failure[1]))
+            fn = None
             status_by_op.setdefault(op, row["status"])
             emit(row)
     finally:
@@ -376,10 +411,10 @@ def resolve_gpu_device(device: str) -> str:
         return "cpu"
 
 
-def _update_env(out_dir: Path, env: dict, run_id: str, resume: bool) -> None:
+def _update_env(out_dir: Path, env: dict, run_id: str, keep_history: bool) -> None:
     path = out_dir / "env.json"
     runs = []
-    if resume and path.exists():
+    if keep_history and path.exists():
         try:
             runs = json.loads(path.read_text()).get("runs", [])
         except (json.JSONDecodeError, OSError):
@@ -408,16 +443,22 @@ def run(
     max_call_s: float,
     mem_fraction: float,
     min_total_s: float = 0.5,
+    retry: set[str] | frozenset[str] = frozenset(),
     cli_args: dict | None = None,
     log: Callable[[str], None] = print,
 ) -> Path:
-    """Run suites into ``out_root/<tag>/`` and return that directory."""
+    """Run suites into ``out_root/<tag>/`` and return that directory.
+
+    Without ``resume`` the selected rows are replaced: every row when no
+    ``backends`` filter is given, otherwise only the rows of those backends
+    (rows of other backends are kept).
+    """
     env = collect_env(cli_args or {})
     tag = tag or device_tag(env)
     out_dir = Path(out_root) / tag
     out_dir.mkdir(parents=True, exist_ok=True)
     run_id = new_run_id()
-    _update_env(out_dir, env, run_id, resume)
+    _update_env(out_dir, env, run_id, keep_history=resume or bool(backends))
     gpu_device = resolve_gpu_device(device)
     log(f"results -> {out_dir} (run {run_id}, gpu device {gpu_device})")
     for suite in suites:
@@ -425,14 +466,21 @@ def run(
         if backends:
             cases = [c for c in cases if c.variant.backend in backends]
         log(f"suite {suite}: {len(cases)} cases")
+        if not cases:
+            log(f"suite {suite}: nothing to run (check --backends)")
+            continue
+        out_csv = out_dir / SUITE_FILES[suite]
+        if backends and not resume:
+            _repair_and_read_keys(out_csv, drop_backends=backends)
         counts = run_cases(
             cases,
-            out_dir / SUITE_FILES[suite],
-            resume=resume,
+            out_csv,
+            resume=resume or bool(backends),
             max_call_s=max_call_s,
             mem_fraction=mem_fraction,
             min_total_s=min_total_s,
             run_id=run_id,
+            retry=retry,
             log=log,
         )
         log(f"suite {suite} done: " + ", ".join(f"{k}={v}" for k, v in counts.items() if v))

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import shutil
+import sys
 from pathlib import Path
 
 from knapsack_cuda.backends import BACKEND_NAMES
-from knapsack_cuda.bench.runner import run
+from knapsack_cuda.bench.runner import STATUSES, run
 from knapsack_cuda.bench.suites import SUITES
 
 
@@ -23,12 +25,44 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mem-fraction", type=float, default=0.8, help="fraction of free memory an op may use (default: 0.8)")
     p.add_argument("--min-total-seconds", type=float, default=0.5, help="minimum measured time per case (default: 0.5)")
     p.add_argument("--resume", action="store_true", help="keep existing rows and only run missing cases")
+    p.add_argument(
+        "--retry",
+        default="",
+        help="with --resume, also re-run rows with these statuses (comma-separated, e.g. error,unavailable)",
+    )
     return p
 
 
+def _cuda_misconfigured(device: str) -> str | None:
+    """A GPU is installed but PyTorch cannot use it: refuse to silently fall back to the CPU."""
+    if device != "auto" or shutil.which("nvidia-smi") is None:
+        return None
+    try:
+        import torch
+    except ImportError:
+        return "nvidia-smi is present but PyTorch is not installed (run `uv sync --extra cu126`)"
+    if not torch.cuda.is_available():
+        return (
+            "nvidia-smi is present but torch.cuda.is_available() is False "
+            f"(torch {torch.__version__}). Install a CUDA build with `uv sync --extra cu126` "
+            "or pass --device cpu to benchmark the CPU only."
+        )
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     suites = ["a", "b", "cpu_scaling"] if args.suite == "all" else [args.suite]
+    retry = {s.strip() for s in args.retry.split(",") if s.strip()}
+    if retry - set(STATUSES):
+        parser.error(f"unknown --retry statuses {sorted(retry - set(STATUSES))}; choose from {STATUSES}")
+    if retry and not args.resume:
+        parser.error("--retry only makes sense together with --resume")
+    problem = _cuda_misconfigured(args.device)
+    if problem:
+        print(f"error: {problem}", file=sys.stderr)
+        return 2
     backends = None
     if args.backends:
         backends = {b.strip() for b in args.backends.split(",") if b.strip()}
@@ -45,6 +79,7 @@ def main(argv: list[str] | None = None) -> int:
         max_call_s=args.max_call_seconds,
         mem_fraction=args.mem_fraction,
         min_total_s=args.min_total_seconds,
+        retry=retry,
         cli_args=vars(args),
     )
     return 0

@@ -161,3 +161,133 @@ def test_device_tag():
     assert device_tag({"gpu_name": "NVIDIA GeForce RTX 4090"}) == "rtx4090"
     assert device_tag({"gpu_name": "NVIDIA H100 80GB HBM3"}) == "h10080gbhbm3"
     assert device_tag({"gpu_name": None}).startswith("cpu-")
+
+
+# ----------------------------------------------------------------------------
+# Regression tests from the final review
+# ----------------------------------------------------------------------------
+
+
+class _WrappedBackend:
+    """Delegates to a real backend; individual ops can be overridden."""
+
+    def __init__(self, inner, **overrides):
+        self._inner = inner
+        for name, fn in overrides.items():
+            setattr(self, name, fn)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def _patch_backend(monkeypatch, factory):
+    from knapsack_cuda.bench import runner
+
+    real = runner.get_backend
+
+    def fake(name, **kwargs):
+        # Only the variant under test (1 thread); the accuracy reference uses all threads.
+        backend = real(name, **kwargs)
+        return factory(backend) if kwargs.get("threads") == 1 else backend
+
+    monkeypatch.setattr(runner, "get_backend", fake)
+
+
+def test_multiline_errors_do_not_corrupt_resume(tmp_path, monkeypatch):
+    def factory(inner):
+        def vjp(state, z):
+            raise RuntimeError("CUDA error: an illegal memory access\nCUDA kernel errors might be\nreported asynchronously")
+
+        return _WrappedBackend(inner, vjp=vjp)
+
+    _patch_backend(monkeypatch, factory)
+    out = tmp_path / "x.csv"
+    variant = Variant("numba_opt", "cpu", "float64", 1)
+    cases = [c for op in ("value", "vjp", "step") for c in small_cases(op, sizes=((1, 10), (4, 10)), variant=variant)]
+    kwargs = dict(max_call_s=60, mem_fraction=0.8, min_total_s=0.0, run_id="r", log=lambda *_: None)
+    run_cases(cases, out, resume=False, **kwargs)
+    for _ in range(3):
+        run_cases(cases, out, resume=True, **kwargs)
+    rows = read_rows(out)
+    assert len(rows) == len(cases)
+    assert all(len(r) == len(CSV_COLUMNS) and None not in r.values() for r in rows)
+    errors = [r for r in rows if r["status"] == "error"]
+    assert len(errors) == 2 and all("\n" not in r["error"] for r in errors)
+    import pandas as pd
+
+    assert len(pd.read_csv(out)) == len(cases)
+
+
+def test_failed_op_releases_upstream_state(tmp_path, monkeypatch):
+    import gc
+    import weakref
+
+    live = []  # weak references to every DP state the backend produced
+
+    def factory(inner):
+        def value(inputs, regularizer, gamma):
+            gc.collect()
+            assert all(ref() is None for ref in live), "a stale DP state is still alive while recomputing"
+            state = inner.value(inputs, regularizer, gamma)
+            live.append(weakref.ref(state))
+            return state
+
+        def layer(state):
+            raise MemoryError("simulated out of memory")
+
+        return _WrappedBackend(inner, value=value, layer=layer)
+
+    _patch_backend(monkeypatch, factory)
+    out = tmp_path / "x.csv"
+    variant = Variant("numba_opt", "cpu", "float64", 1)
+    cases = [c for op in ("value", "layer", "sample") for c in small_cases(op, sizes=((1, 10),), variant=variant)]
+    run_cases(cases, out, resume=False, max_call_s=60, mem_fraction=0.8, min_total_s=0.0, run_id="r", log=lambda *_: None)
+    statuses = {r["op"]: r["status"] for r in read_rows(out)}
+    assert statuses == {"value": "ok", "layer": "oom", "sample": "ok"}
+
+
+def test_backend_filter_without_resume_keeps_other_backends(tmp_path):
+    common = ["--suite", "quick", "--device", "cpu", "--out", str(tmp_path), "--tag", "t", *FAST]
+    assert cli.main([*common, "--backends", "numba_opt"]) == 0
+    first = read_rows(tmp_path / "t" / "quick.csv")
+    assert cli.main([*common, "--backends", "numba_ref"]) == 0
+    rows = read_rows(tmp_path / "t" / "quick.csv")
+    assert {r["backend"] for r in rows} == {"numba_opt", "numba_ref"}
+    assert sum(r["backend"] == "numba_opt" for r in rows) == len(first)
+    env = json.loads((tmp_path / "t" / "env.json").read_text())
+    assert len(env["runs"]) == 2
+
+
+def test_retry_reruns_rows_with_given_statuses(tmp_path):
+    out = tmp_path / "x.csv"
+    cases = small_cases()
+    kwargs = dict(max_call_s=60, min_total_s=0.0, run_id="r", log=lambda *_: None)
+    run_cases(cases, out, resume=False, mem_fraction=1e-12, **kwargs)
+    assert {r["status"] for r in read_rows(out)} == {"oom_predicted"}
+    run_cases(cases, out, resume=True, mem_fraction=0.8, **kwargs)
+    assert {r["status"] for r in read_rows(out)} == {"oom_predicted"}
+    run_cases(cases, out, resume=True, retry={"oom_predicted"}, mem_fraction=0.8, **kwargs)
+    rows = read_rows(out)
+    assert len(rows) == len(cases) and {r["status"] for r in rows} == {"ok"}
+
+
+def test_cli_rejects_unknown_retry_status(tmp_path):
+    with pytest.raises(SystemExit):
+        cli.main(["--suite", "quick", "--out", str(tmp_path), "--resume", "--retry", "bogus"])
+
+
+def test_auto_device_fails_fast_when_gpu_present_but_cuda_unavailable(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    from knapsack_cuda.bench import cli as cli_module
+
+    monkeypatch.setattr(cli_module.shutil, "which", lambda name: "/usr/bin/nvidia-smi")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    code = cli.main(["--suite", "quick", "--device", "auto", "--out", str(tmp_path), "--tag", "t", *FAST])
+    assert code == 2
+    assert not (tmp_path / "t").exists()
+
+
+def test_backend_config_column_records_parallel_mode(quick_run):
+    _, out_dir = quick_run
+    rows = [r for r in read_rows(out_dir / "quick.csv") if r["backend"] == "numba_opt"]
+    assert rows and all(r["backend_config"].startswith("parallel=") for r in rows)
