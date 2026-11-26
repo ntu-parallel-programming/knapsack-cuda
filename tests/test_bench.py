@@ -291,3 +291,125 @@ def test_backend_config_column_records_parallel_mode(quick_run):
     _, out_dir = quick_run
     rows = [r for r in read_rows(out_dir / "quick.csv") if r["backend"] == "numba_opt"]
     assert rows and all(r["backend_config"].startswith("parallel=") for r in rows)
+
+
+def test_runner_warms_up_each_group_before_timing(tmp_path, monkeypatch):
+    events = []
+
+    def factory(inner):
+        def warm_up(inputs, regularizer, gamma):
+            events.append("warm_up")
+            return inner.warm_up(inputs, regularizer, gamma)
+
+        def value(inputs, regularizer, gamma):
+            events.append("value")
+            return inner.value(inputs, regularizer, gamma)
+
+        return _WrappedBackend(inner, warm_up=warm_up, value=value)
+
+    _patch_backend(monkeypatch, factory)
+    variant = Variant("numba_opt", "cpu", "float64", 1)
+    cases = small_cases("value", sizes=((1, 10), (4, 10)), variant=variant)
+    run_cases(cases, tmp_path / "x.csv", resume=False, max_call_s=60, mem_fraction=0.8, min_total_s=0.0, run_id="r", log=lambda *_: None)
+    assert events.count("warm_up") == 2
+    assert events[0] == "warm_up" and events[events.index("warm_up", 1) - 1] == "value"
+
+
+def test_resume_does_not_rewrite_a_clean_file(tmp_path):
+    import time
+
+    out = tmp_path / "x.csv"
+    cases = small_cases()
+    kwargs = dict(max_call_s=60, mem_fraction=0.8, min_total_s=0.0, run_id="r", log=lambda *_: None)
+    run_cases(cases, out, resume=False, **kwargs)
+    before = out.stat().st_mtime_ns
+    time.sleep(0.02)
+    run_cases(cases, out, resume=True, **kwargs)
+    assert out.stat().st_mtime_ns == before
+
+
+def test_repair_replaces_the_file_atomically(tmp_path, monkeypatch):
+    import os
+
+    from knapsack_cuda.bench import runner
+
+    out = tmp_path / "x.csv"
+    cases = small_cases()
+    kwargs = dict(max_call_s=60, mem_fraction=0.8, min_total_s=0.0, run_id="r", log=lambda *_: None)
+    run_cases(cases, out, resume=False, **kwargs)
+    out.write_text(out.read_text()[:-15])
+    replaced = []
+    real_replace = os.replace
+
+    def spy(src, dst):
+        replaced.append((str(src), str(dst)))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(runner.os, "replace", spy)
+    run_cases(cases, out, resume=True, **kwargs)
+    assert replaced and replaced[0][1] == str(out)
+    assert len(read_rows(out)) == len(cases)
+
+
+def test_reference_failure_keeps_the_measurement(tmp_path, monkeypatch):
+    from knapsack_cuda.bench import runner
+
+    def broken(self, *args, **kwargs):
+        raise MemoryError("reference does not fit")
+
+    monkeypatch.setattr(runner._Reference, "get", broken)
+    out = tmp_path / "x.csv"
+    run_cases(small_cases(sizes=((1, 10),)), out, resume=False, max_call_s=60, mem_fraction=0.8, min_total_s=0.0, run_id="r", log=lambda *_: None)
+    row = read_rows(out)[0]
+    assert row["status"] == "ok" and float(row["median_ms"]) > 0 and row["max_abs_err_value"] == ""
+
+
+def test_reference_is_computed_once_per_problem(tmp_path, monkeypatch):
+    from knapsack_cuda.bench import runner
+
+    computed = []
+    real = runner._Reference._compute
+
+    def counting(self, problem, regularizer, gamma, z):
+        computed.append((problem.batch, problem.n, problem.constraint, regularizer))
+        return real(self, problem, regularizer, gamma, z)
+
+    monkeypatch.setattr(runner._Reference, "_compute", counting)
+    cases = [c for c in build_suite("quick", gpu_device="cpu", max_threads=_max_threads()) if c.variant.backend != "torch_naive"]
+    run_cases(cases, tmp_path / "x.csv", resume=False, max_call_s=60, mem_fraction=0.8, min_total_s=0.0, run_id="r", log=lambda *_: None)
+    assert len(computed) == len(set(computed)) == 8
+
+
+def test_bad_header_is_reported_before_any_suite_runs(tmp_path):
+    from knapsack_cuda.bench.runner import run
+
+    out = tmp_path / "t"
+    out.mkdir()
+    (out / "suite_b.csv").write_text("suite,backend,old_column\n")
+    with pytest.raises(ValueError, match="suite_b.csv"):
+        run(["quick", "b"], out_root=tmp_path, tag="t", device="cpu", backends=None, resume=True,
+            max_call_s=60, mem_fraction=0.8, min_total_s=0.0, log=lambda *_: None)  # fmt: skip
+    assert not (out / "quick.csv").exists()
+
+
+def test_retry_is_allowed_with_backend_filter(tmp_path):
+    common = ["--suite", "quick", "--device", "cpu", "--out", str(tmp_path), "--tag", "t", *FAST]
+    assert cli.main([*common, "--backends", "numba_opt", "--retry", "error"]) == 0
+
+
+def test_cpu_only_backends_run_when_gpu_torch_is_missing(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    from knapsack_cuda.bench import cli as cli_module
+
+    monkeypatch.setattr(cli_module.shutil, "which", lambda name: "/usr/bin/nvidia-smi")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    code = cli.main(["--suite", "quick", "--device", "auto", "--backends", "numba_opt", "--out", str(tmp_path), "--tag", "t", *FAST])
+    assert code == 0
+
+
+def test_p_core_count_detection():
+    from knapsack_cuda.bench.env import p_core_count
+
+    assert p_core_count("Intel(R) Core(TM) Ultra 7 265K") == 8
+    assert p_core_count("AMD Ryzen 9 7950X 16-Core Processor") is None
+    assert p_core_count(None) is None

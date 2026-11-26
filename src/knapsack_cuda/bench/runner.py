@@ -14,6 +14,7 @@ import io
 import itertools
 import json
 import math
+import os
 import time
 from pathlib import Path
 from typing import Callable
@@ -54,6 +55,19 @@ def _one_line(text: str, limit: int = 500) -> str:
     return " ".join(str(text).split())[:limit]
 
 
+def check_header(path: Path) -> None:
+    """Raise if an existing results file was written with another column layout."""
+    if not path.exists() or path.stat().st_size == 0:
+        return
+    with path.open(newline="") as f:
+        header = next(csv.reader(f), None)
+    if header != CSV_COLUMNS:
+        raise ValueError(
+            f"{path} was written with a different column layout; move it away "
+            "(or re-run without --resume/--backends) before continuing"
+        )
+
+
 def _repair_and_read_keys(
     path: Path, retry: set[str] | frozenset[str] = frozenset(), drop_backends: set[str] | frozenset[str] = frozenset()
 ) -> set[tuple[str, ...]]:
@@ -62,27 +76,33 @@ def _repair_and_read_keys(
     Records are parsed with the csv module (not line by line), a trailing
     incomplete record is dropped, and rows whose status is in ``retry`` or
     whose backend is in ``drop_backends`` are removed so they run again.
+    The file is only rewritten when something was dropped, and then
+    atomically (temporary file + rename).
     """
     if not path.exists() or path.stat().st_size == 0:
         return set()
-    text = path.read_text()
+    check_header(path)
+    with path.open(newline="") as f:
+        text = f.read()
     records = list(csv.reader(io.StringIO(text, newline="")))
-    if text and not text.endswith("\n"):
+    truncated = bool(text) and not text.endswith("\n")
+    if truncated:
         records = records[:-1]  # the last record was cut mid-write
-    if not records or records[0] != CSV_COLUMNS:
-        raise ValueError(f"{path} does not have the expected header; refusing to resume")
     status_at, backend_at = CSV_COLUMNS.index("status"), CSV_COLUMNS.index("backend")
     kept = [
         r
         for r in records[1:]
         if len(r) == len(CSV_COLUMNS) and r[status_at] not in retry and r[backend_at] not in drop_backends
     ]
-    buffer = io.StringIO()
-    writer = csv.writer(buffer)
-    writer.writerow(CSV_COLUMNS)
-    writer.writerows(kept)
-    if buffer.getvalue() != text:
-        path.write_text(buffer.getvalue())
+    if truncated or len(kept) != len(records) - 1:
+        tmp = path.with_name(path.name + ".tmp")
+        with tmp.open("w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(CSV_COLUMNS)
+            writer.writerows(kept)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
     key_at = [CSV_COLUMNS.index(c) for c in KEY_COLUMNS]
     return {tuple(r[i] for i in key_at) for r in kept}
 
@@ -149,14 +169,17 @@ class _Reference:
             "cpu", self.mem_fraction
         ):
             return None
+        self._value = self._compute(problem, regularizer, gamma, z)
+        return self._value
+
+    def _compute(self, problem: Problem, regularizer: str, gamma: float, z: np.ndarray) -> dict:
         if self._backend is None:
             self._backend = get_backend("numba_opt", dtype="float64", threads=None)
         b = self._backend
         state = b.layer(b.value(b.prepare(problem), regularizer, gamma))
-        self._value = {"value": state.v_final, "layer": state.y, "vjp": b.vjp(state, z)}
-        self._value["step"] = self._value["vjp"]
-        del state
-        return self._value
+        value = {"value": state.v_final, "layer": state.y, "vjp": b.vjp(state, z)}
+        value["step"] = value["vjp"]
+        return value
 
 
 # ----------------------------------------------------------------------------
@@ -293,6 +316,7 @@ def _run_group(group, emit, backends, skipper, reference, run_id, max_call_s, me
                     if inputs is None:
                         inputs = backend.prepare(problem)
                         z = backend.to_device(z_np)
+                        backend.warm_up(inputs, first.regularizer, first.gamma)
                     _ensure_upstream(op, backend, inputs, case, outputs)
                     fn = _make_call(op, backend, inputs, z, case, outputs)
                     if cuda:
@@ -315,7 +339,10 @@ def _run_group(group, emit, backends, skipper, reference, run_id, max_call_s, me
                         row["status"] = "timeout_single"
                         skipper.mark_slow(case.series(), case.size())
                     if row["status"] == "ok":
-                        _fill_errors(row, op, backend, outputs, reference, problem, case, z_np)
+                        try:
+                            _fill_errors(row, op, backend, outputs, reference, problem, case, z_np)
+                        except Exception:  # noqa: BLE001 - accuracy is optional, the timing stands
+                            gc.collect()
                 except Exception as exc:  # noqa: BLE001 - every failure becomes a row
                     failure = ("oom", type(exc).__name__) if _is_oom(exc) else ("error", f"{type(exc).__name__}: {exc}")
                 if failure is not None:
@@ -456,6 +483,10 @@ def run(
     env = collect_env(cli_args or {})
     tag = tag or device_tag(env)
     out_dir = Path(out_root) / tag
+    if resume or backends:
+        # Fail before hours of work, not when a later suite's file is opened.
+        for suite in suites:
+            check_header(out_dir / SUITE_FILES[suite])
     out_dir.mkdir(parents=True, exist_ok=True)
     run_id = new_run_id()
     _update_env(out_dir, env, run_id, keep_history=resume or bool(backends))

@@ -13,6 +13,8 @@ from knapsack_cuda.backends.base import (
 )
 
 BACKEND_NAMES = ("numba_ref", "numba_opt", "torch_naive")
+# Backends that run on the GPU when one is available.
+GPU_BACKENDS = ("torch_naive",)
 
 
 def get_backend(
@@ -44,6 +46,7 @@ def get_backend(
 
 __all__ = [
     "BACKEND_NAMES",
+    "GPU_BACKENDS",
     "DTYPES",
     "OPS",
     "REGULARIZERS",

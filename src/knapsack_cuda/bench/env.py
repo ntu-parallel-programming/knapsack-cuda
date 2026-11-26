@@ -61,6 +61,38 @@ def _cpuinfo() -> tuple[str | None, int | None]:
     return model, (len(cores) or None)
 
 
+# Logical CPUs on performance cores for hybrid CPUs whose topology is not
+# visible from inside WSL2 (no /sys/devices/cpu_core there).
+KNOWN_P_CORE_THREADS = {
+    "Core(TM) Ultra 7 265K": 8,
+}
+
+
+def p_core_count(cpu_model: str | None) -> int | None:
+    """Performance-core logical CPUs of a known hybrid CPU model, else None."""
+    if not cpu_model:
+        return None
+    for name, count in KNOWN_P_CORE_THREADS.items():
+        if name in cpu_model:
+            return count
+    return None
+
+
+def _detect_p_cores(cpu_model: str | None) -> int | None:
+    """Hybrid-CPU P-core logical CPUs from sysfs (native Linux), else the model table."""
+    cpulist = Path("/sys/devices/cpu_core/cpus")
+    try:
+        count = 0
+        for part in cpulist.read_text().strip().split(","):
+            low, _, high = part.partition("-")
+            count += int(high or low) - int(low) + 1
+        if count:
+            return count
+    except (OSError, ValueError):
+        pass
+    return p_core_count(cpu_model)
+
+
 def _ram_bytes() -> int | None:
     try:
         for line in Path("/proc/meminfo").read_text().splitlines():
@@ -154,6 +186,7 @@ def collect_env(cli_args: dict) -> dict:
         "cpu_model": model,
         "cpu_logical_cores": os.cpu_count(),
         "cpu_physical_cores": physical,
+        "cpu_p_cores": _detect_p_cores(model),
         "ram_bytes": _ram_bytes(),
         **_numba_info(),
         **_gpu_info(),

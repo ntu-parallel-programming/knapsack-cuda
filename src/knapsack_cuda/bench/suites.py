@@ -115,21 +115,27 @@ def _training_shapes(batches, items) -> list[tuple[str, int, int, int]]:
 
 
 def _sort(cases: list[Case]) -> list[Case]:
-    """Order by series, then growing size, so the time guard sees small cases first."""
+    """Order by growing size, then problem, then variant, then op.
+
+    Growing size first means every series (variant, op, ...) sees its small
+    cases before larger ones, as the time guard requires. Keeping all variants
+    of one problem adjacent lets the runner compute the accuracy reference once
+    per problem, and spreads every variant over the whole run.
+    """
     order = {s: i for i, s in enumerate(["value", "layer", "sample", "vjp", "step"])}
     return sorted(
         cases,
         key=lambda c: (
-            c.variant.backend,
-            c.variant.device,
-            c.variant.dtype,
-            -1 if c.variant.threads is None else c.variant.threads,
-            c.constraint,
-            c.regularizer,
             c.batch * (c.n + 1) * (c.capacity + 1),
             c.batch,
             c.n,
             c.capacity,
+            c.constraint,
+            c.regularizer,
+            c.variant.backend,
+            c.variant.device,
+            c.variant.dtype,
+            -1 if c.variant.threads is None else c.variant.threads,
             order[c.op],
             c.num_samples,
         ),

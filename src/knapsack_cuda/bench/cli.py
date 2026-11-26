@@ -7,7 +7,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from knapsack_cuda.backends import BACKEND_NAMES
+from knapsack_cuda.backends import BACKEND_NAMES, GPU_BACKENDS
 from knapsack_cuda.bench.runner import STATUSES, run
 from knapsack_cuda.bench.suites import SUITES
 
@@ -33,10 +33,12 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _cuda_misconfigured(device: str) -> str | None:
+def _cuda_misconfigured(device: str, backends: set[str] | None) -> str | None:
     """A GPU is installed but PyTorch cannot use it: refuse to silently fall back to the CPU."""
     if device != "auto" or shutil.which("nvidia-smi") is None:
         return None
+    if backends is not None and not backends & set(GPU_BACKENDS):
+        return None  # only CPU backends selected
     try:
         import torch
     except ImportError:
@@ -57,18 +59,18 @@ def main(argv: list[str] | None = None) -> int:
     retry = {s.strip() for s in args.retry.split(",") if s.strip()}
     if retry - set(STATUSES):
         parser.error(f"unknown --retry statuses {sorted(retry - set(STATUSES))}; choose from {STATUSES}")
-    if retry and not args.resume:
-        parser.error("--retry only makes sense together with --resume")
-    problem = _cuda_misconfigured(args.device)
-    if problem:
-        print(f"error: {problem}", file=sys.stderr)
-        return 2
+    if retry and not (args.resume or args.backends):
+        parser.error("--retry needs --resume (or --backends, which keeps the other rows)")
     backends = None
     if args.backends:
         backends = {b.strip() for b in args.backends.split(",") if b.strip()}
         unknown = backends - set(BACKEND_NAMES)
         if unknown:
             raise SystemExit(f"unknown backends: {sorted(unknown)}; choose from {BACKEND_NAMES}")
+    problem = _cuda_misconfigured(args.device, backends)
+    if problem:
+        print(f"error: {problem}", file=sys.stderr)
+        return 2
     run(
         suites,
         out_root=Path(args.out),
