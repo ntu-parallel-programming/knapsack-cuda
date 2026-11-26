@@ -193,3 +193,138 @@ class EmulatedCudaV2FusedBackend(_FusedLevel, EmulatedCudaV2RowsBackend):
     """cuda_v2_fused kernel bodies on the CPU; ``threads`` = emulated threads per group."""
 
     name = "cuda_v2_fused_emu"
+
+
+class _TunedLevel(_FusedLevel):
+    """L3: the fused kernels with a per-shape launch configuration (warp or block groups)."""
+
+    level = 3
+
+    def _setup_tuning(self, launch: str, timer, candidates, l2_bytes: int) -> None:
+        from knapsack_cuda.backends._tuning import LaunchConfig, LaunchTuner
+
+        self._forced = None if launch == "auto" else LaunchConfig.parse(launch)
+        self._tuner = LaunchTuner(timer)
+        self._candidates = candidates
+        self._l2_bytes = int(l2_bytes)
+
+    @staticmethod
+    def _key(family: str, inputs: Inputs, regularizer: str) -> tuple:
+        return (family, inputs.constraint, regularizer, int(inputs.theta.shape[0]), int(inputs.capacity) + 1)
+
+    def _launch(self, family: str, inputs: Inputs, regularizer: str, gamma: float) -> tuple[int, bool]:
+        cfg = self._forced
+        if cfg is None:
+            key = self._key(family, inputs, regularizer)
+            if key not in self._tuner.decisions:
+                self._tune(inputs, regularizer, gamma)
+            cfg = self._tuner.decisions[key]
+        return cfg.threads, cfg.warp_groups
+
+    def warm_up(self, inputs: Inputs, regularizer: str, gamma: float) -> None:
+        if self._forced is None and self._key("value", inputs, regularizer) not in self._tuner.decisions:
+            self._tune(inputs, regularizer, gamma)
+
+    def _tune(self, inputs: Inputs, regularizer: str, gamma: float) -> None:
+        """Time every candidate of the three kernel families on a short probe of this shape."""
+        from knapsack_cuda.backends._tuning import probe_rows
+
+        batch, n = (int(s) for s in inputs.theta.shape)
+        width = int(inputs.capacity) + 1
+        candidates = self._candidates(width)
+        keys = {f: self._key(f, inputs, regularizer) for f in ("value", "layer", "vjp")}
+        if batch == 0 or n == 0:
+            for key in keys.values():
+                self._tuner.decisions[key] = candidates[0]
+            return
+        itemsize = 4 if self.dtype == "float32" else 8
+        rows = probe_rows(batch, n, width, itemsize, self._l2_bytes)
+        theta = inputs.theta[:, :rows].contiguous()
+        weights = inputs.weights[:, :rows].contiguous()
+        cc, rc = CONSTRAINT_CODES[inputs.constraint], REGULARIZER_CODES[regularizer]
+        kw, shared = self._ext_kwargs, self._allow_shared
+
+        def value(cfg):
+            return self._ext.value_v2(theta, weights, int(inputs.capacity), float(gamma), cc, rc, cfg.threads,
+                                      cfg.warp_groups, shared, **kw)  # fmt: skip
+
+        best = self._tuner.best(keys["value"], candidates, value)
+        Q = value(best)[1]
+        self._tuner.best(
+            keys["layer"], candidates,
+            lambda cfg: self._ext.layer_v2(Q, weights, True, cfg.threads, cfg.warp_groups, shared, **kw),
+        )  # fmt: skip
+        z = theta.new_ones(theta.shape)
+        empty = Q.new_empty(0)
+        self._tuner.best(
+            keys["vjp"], candidates,
+            lambda cfg: self._ext.vjp_v2(Q, empty, weights, z, float(gamma), rc, True, cfg.threads, cfg.warp_groups,
+                                         shared, **kw),
+        )  # fmt: skip
+
+
+def _device_l2_bytes() -> int:
+    from knapsack_cuda.backends._tuning import DEFAULT_L2_BYTES
+
+    try:
+        import torch
+
+        return int(getattr(torch.cuda.get_device_properties(torch.cuda.current_device()), "L2_cache_size", 0)) or (
+            DEFAULT_L2_BYTES
+        )
+    except Exception:  # noqa: BLE001 - the probe size is a heuristic
+        return DEFAULT_L2_BYTES
+
+
+class CudaV2Backend(_TunedLevel, _GpuV2Backend):
+    """cuda_v2 on the GPU. ``launch``: "auto" (tuned per shape), "warp32" or "block<threads>"."""
+
+    name = "cuda_v2"
+
+    def __init__(
+        self,
+        device: str = "cuda",
+        dtype: str = "float64",
+        threads: int | None = None,
+        launch: str = "auto",
+        allow_shared_rows: bool = True,
+        timer=None,
+    ) -> None:
+        from knapsack_cuda.backends._tuning import cuda_candidates, cuda_event_timer
+
+        super().__init__(device, dtype, threads, 0, allow_shared_rows)
+        self._setup_tuning(launch, timer or cuda_event_timer, cuda_candidates, _device_l2_bytes())
+
+
+# Small group shapes for the emulator (OS threads): warp groups of 2, blocks of 2 and 4.
+def _emulated_candidates(width: int):
+    from knapsack_cuda.backends._tuning import LaunchConfig
+
+    return [LaunchConfig(2, True), LaunchConfig(2, False), LaunchConfig(4, False)]
+
+
+class EmulatedCudaV2Backend(_TunedLevel, EmulatedCudaV2RowsBackend):
+    """cuda_v2 kernel bodies on the CPU. ``threads=None`` tunes over small emulated groups."""
+
+    name = "cuda_v2_emu"
+
+    def __init__(
+        self,
+        device: str = "cpu",
+        dtype: str = "float64",
+        threads: int | None = None,
+        *,
+        launch: str | None = None,
+        schedule: str = "reverse",
+        allow_shared_rows: bool = True,
+        shared_limit: int = EMULATED_SHARED_LIMIT,
+        timer=None,
+    ) -> None:
+        from knapsack_cuda.backends._tuning import perf_counter_timer
+
+        super().__init__(
+            device, dtype, threads, schedule=schedule, allow_shared_rows=allow_shared_rows, shared_limit=shared_limit
+        )
+        if launch is None:
+            launch = "auto" if threads is None else f"block{threads}"
+        self._setup_tuning(launch, timer or perf_counter_timer, _emulated_candidates, 0)

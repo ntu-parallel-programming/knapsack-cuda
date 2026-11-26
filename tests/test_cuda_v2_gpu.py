@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from knapsack_cuda.backends import BackendUnavailable, get_backend
+from knapsack_cuda.backends._tuning import cuda_candidates
 from knapsack_cuda.problems import make_knapsack, make_large_capacity, make_topk
 
 pytestmark = pytest.mark.cuda
@@ -88,3 +89,28 @@ def test_gpu_long_fp64_launch():
     want = ref.value(ref.prepare(p), "shannon", GAMMA).v_final
     got = backend.to_numpy(backend.value(backend.prepare(p), "shannon", GAMMA).v_final)
     np.testing.assert_allclose(got, want, rtol=1e-9)
+
+
+@pytest.mark.parametrize("launch", ["warp32", "block64", "block1024"])
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_gpu_forced_launch_matches_numba_opt(launch, dtype):
+    backend = backend_or_skip("cuda_v2", dtype, launch=launch)
+    compare_with_numba_opt(backend, make_knapsack(batch=4, n=60, seed=13), "shannon", tolerance(dtype))
+    assert backend.describe("vjp").startswith(launch)
+
+
+@pytest.mark.parametrize("batch", [5, 7])
+@pytest.mark.parametrize("regularizer", ["shannon", "gini"])
+def test_gpu_warp_groups_tail(batch, regularizer):
+    """Batches that leave warps past the end of the last block."""
+    backend = backend_or_skip("cuda_v2", "float64", launch="warp32")
+    compare_with_numba_opt(backend, make_topk(batch=batch, n=50, seed=batch, k=5), regularizer, 1e-9)
+
+
+@pytest.mark.parametrize("make", [lambda: make_knapsack(64, 100, seed=14), lambda: make_topk(256, 100, seed=15, k=10)])
+def test_gpu_autotuned_matches_numba_opt(make):
+    backend = backend_or_skip("cuda_v2", "float64")
+    p = make()
+    backend.warm_up(backend.prepare(p), "shannon", GAMMA)
+    compare_with_numba_opt(backend, p, "shannon", 1e-9)
+    assert backend.describe("value").split()[0] in {c.label() for c in cuda_candidates(p.capacity + 1)}

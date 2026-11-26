@@ -33,6 +33,8 @@ VARIANTS = [
     ("cuda_v2_rows", "cuda", "float32", None),
     ("cuda_v2_fused", "cuda", "float64", None),
     ("cuda_v2_fused", "cuda", "float32", None),
+    ("cuda_v2", "cuda", "float64", None),
+    ("cuda_v2", "cuda", "float32", None),
     ("cuda_v1_emu", "cpu", "float64", 1),
     ("cuda_v1_emu", "cpu", "float64", 4),
     ("cuda_v1_emu", "cpu", "float32", 1),
@@ -43,6 +45,8 @@ VARIANTS = [
     ("cuda_v2_fused_emu", "cpu", "float64", 1),
     ("cuda_v2_fused_emu", "cpu", "float64", 4),
     ("cuda_v2_fused_emu", "cpu", "float32", 4),
+    ("cuda_v2_emu", "cpu", "float64", None),
+    ("cuda_v2_emu", "cpu", "float32", 4),
 ]
 
 
