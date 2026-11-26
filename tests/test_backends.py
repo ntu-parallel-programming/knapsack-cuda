@@ -23,12 +23,22 @@ VARIANTS = [
     ("numba_opt", "cpu", "float64", None),
     ("numba_opt", "cpu", "float32", 1),
     ("numba_opt", "cpu", "float32", None),
+    ("torch_naive", "cpu", "float64", None),
+    ("torch_naive", "cpu", "float32", None),
+    ("torch_naive", "cuda", "float64", None),
+    ("torch_naive", "cuda", "float32", None),
 ]
 
 
 def variant_id(v):
     name, device, dtype, threads = v
     return f"{name}-{device}-{dtype}-{'all' if threads is None else threads}T"
+
+
+VARIANT_PARAMS = [
+    pytest.param(v, id=variant_id(v), marks=[pytest.mark.cuda] if v[1] == "cuda" else [])
+    for v in VARIANTS
+]
 
 
 def make_backend(variant):
@@ -64,7 +74,7 @@ def tolerances(dtype: str, reference: np.ndarray) -> dict:
     return {"rtol": 0.0, "atol": 1e-4 * max(1.0, float(np.abs(reference).max()))}
 
 
-@pytest.mark.parametrize("variant", VARIANTS, ids=variant_id)
+@pytest.mark.parametrize("variant", VARIANT_PARAMS)
 @pytest.mark.parametrize("problem_key", list(PROBLEMS))
 @pytest.mark.parametrize("regularizer", REGULARIZERS)
 def test_backend_matches_official(variant, problem_key, regularizer):
@@ -86,7 +96,7 @@ def test_backend_matches_official(variant, problem_key, regularizer):
     check_operator_invariants(y, p.weights, p.capacity, p.constraint, atol=1e-5)
 
 
-@pytest.mark.parametrize("variant", VARIANTS, ids=variant_id)
+@pytest.mark.parametrize("variant", VARIANT_PARAMS)
 @pytest.mark.parametrize("problem_key", ["knapsack", "topk"])
 def test_backend_samples_unbiased(variant, problem_key):
     backend = make_backend(variant)
@@ -99,7 +109,7 @@ def test_backend_samples_unbiased(variant, problem_key):
     np.testing.assert_allclose(samples.mean(axis=1), ref_y, atol=5 / np.sqrt(num_samples))
 
 
-@pytest.mark.parametrize("variant", VARIANTS, ids=variant_id)
+@pytest.mark.parametrize("variant", VARIANT_PARAMS)
 @pytest.mark.parametrize("regularizer", REGULARIZERS)
 def test_backend_overweight_item_never_selected(variant, regularizer):
     backend = make_backend(variant)
@@ -131,7 +141,7 @@ def test_numba_rejects_too_many_threads():
         get_backend("numba_ref", threads=numba.config.NUMBA_NUM_THREADS + 1)
 
 
-@pytest.mark.parametrize("variant", VARIANTS, ids=variant_id)
+@pytest.mark.parametrize("variant", VARIANT_PARAMS)
 @pytest.mark.parametrize("constraint", ["knapsack", "topk"])
 @pytest.mark.parametrize("regularizer", REGULARIZERS)
 def test_extreme_ratio_finite(variant, constraint, regularizer):
@@ -196,3 +206,17 @@ def test_numba_opt_sample_matches_python_reference():
 def test_numba_opt_rejects_unknown_parallel_mode():
     with pytest.raises(BackendUnavailable, match="parallel"):
         get_backend("numba_opt", parallel="diagonal")
+
+
+def test_torch_unavailable_device():
+    torch = pytest.importorskip("torch")
+    if torch.cuda.is_available():
+        pytest.skip("a GPU is present")
+    with pytest.raises(BackendUnavailable, match="CUDA"):
+        get_backend("torch_naive", device="cuda")
+
+
+def test_torch_naive_rejects_thread_count():
+    pytest.importorskip("torch")
+    with pytest.raises(BackendUnavailable, match="thread"):
+        get_backend("torch_naive", threads=2)

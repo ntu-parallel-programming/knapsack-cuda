@@ -12,7 +12,7 @@ from knapsack_cuda.backends.base import (
     Inputs,
 )
 
-BACKEND_NAMES = ("numba_ref", "numba_opt")
+BACKEND_NAMES = ("numba_ref", "numba_opt", "torch_naive")
 
 
 def get_backend(
@@ -35,6 +35,10 @@ def get_backend(
         from knapsack_cuda.backends.numba_opt import NumbaOptBackend
 
         return NumbaOptBackend(device=device, dtype=dtype, threads=threads, **options)
+    if name == "torch_naive":
+        from knapsack_cuda.backends.torch_naive import TorchNaiveBackend
+
+        return TorchNaiveBackend(device=device, dtype=dtype, threads=threads, **options)
     raise BackendUnavailable(f"unknown backend {name!r}; choose from {BACKEND_NAMES}")
 
 
