@@ -20,12 +20,14 @@ EXIT_CONTEXT_LOST = 75
 MAX_RELAUNCHES = 200
 from knapsack_cuda.bench.suites import SUITES
 
+ALL_SUITES = ("a", "b", "cpu_scaling", "ablation")
+
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Benchmark differentiable Knapsack/Top-k DP implementations and write CSV results.",
     )
-    p.add_argument("--suite", choices=[*SUITES, "all"], default="all", help="which grid to run (default: all = a, b, cpu_scaling)")
+    p.add_argument("--suite", choices=[*SUITES, "all"], default="all", help="which grid to run (default: all = a, b, cpu_scaling, ablation)")
     p.add_argument("--backends", default=None, help=f"comma-separated subset of {','.join(BACKEND_NAMES)}")
     p.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto", help="device for GPU-capable backends")
     p.add_argument("--tag", default=None, help="results sub-directory (default: derived from the GPU name)")
@@ -107,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
     args = parser.parse_args(argv)
-    suites = ["a", "b", "cpu_scaling"] if args.suite == "all" else [args.suite]
+    suites = list(ALL_SUITES) if args.suite == "all" else [args.suite]
     retry = {s.strip() for s in args.retry.split(",") if s.strip()}
     if retry - set(STATUSES):
         parser.error(f"unknown --retry statuses {sorted(retry - set(STATUSES))}; choose from {STATUSES}")

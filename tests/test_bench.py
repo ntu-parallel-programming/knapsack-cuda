@@ -443,7 +443,7 @@ def test_default_run_uses_two_processes(tmp_path, monkeypatch):
     argv = ["--suite", "quick", "--device", "cpu", "--out", str(tmp_path), "--tag", "t"]
     assert cli.main(argv) == 0
     assert len(calls) == 2
-    for cmd, group in zip(calls, ("numba_ref,numba_opt,torch_naive", "cuda_v1")):
+    for cmd, group in zip(calls, ("numba_ref,numba_opt,torch_naive", "cuda_v1,cuda_v2_rows,cuda_v2_fused,cuda_v2")):
         assert cmd[1:3] == ["-m", "knapsack_cuda.bench.cli"]
         assert cmd[3 : 3 + len(argv)] == argv
         assert cmd[-3:] == ["--backends", group, "--single-process"]
@@ -579,3 +579,53 @@ def test_context_loss_found_after_a_group_is_not_blamed_on_the_next(tmp_path, mo
         run_cases(cases, out, resume=False, max_call_s=60, mem_fraction=0.8, min_total_s=0.0, run_id="r", log=lambda *_: None)
     rows = read_rows(out)
     assert [(r["batch"], r["status"]) for r in rows] == [("1", "ok")]
+
+
+def test_ablation_suite_grid():
+    from knapsack_cuda.backends import CUDA_BACKENDS
+    from knapsack_cuda.bench.suites import ABLATION_SHAPES
+
+    cases = build_suite("ablation", gpu_device="cuda", max_threads=4)
+    assert {c.variant.backend for c in cases} == set(CUDA_BACKENDS)
+    assert {c.op for c in cases} == {"value", "layer", "vjp", "step"}
+    assert {c.regularizer for c in cases} == {"shannon"}
+    assert {c.variant.dtype for c in cases} == {"float32", "float64"}
+    assert {(c.constraint, c.batch, c.n, c.capacity) for c in cases} == set(ABLATION_SHAPES)
+    assert len({c.key() for c in cases}) == len(cases)
+    assert build_suite("ablation", gpu_device="cpu", max_threads=4) == []
+
+
+def test_main_suites_use_main_cuda_kernels():
+    from knapsack_cuda.backends import MAIN_CUDA_BACKENDS
+
+    for name in ("quick", "a", "b"):
+        cases = build_suite(name, gpu_device="cuda", max_threads=4)
+        assert {c.variant.backend for c in cases if c.variant.backend.startswith("cuda")} == set(MAIN_CUDA_BACKENDS)
+
+
+def test_cuda_backends_form_the_ladder():
+    from knapsack_cuda.backends import BACKEND_NAMES, CUDA_BACKENDS, GPU_BACKENDS, MAIN_CUDA_BACKENDS
+
+    assert CUDA_BACKENDS == ("cuda_v1", "cuda_v2_rows", "cuda_v2_fused", "cuda_v2")
+    assert MAIN_CUDA_BACKENDS == ("cuda_v1", "cuda_v2")
+    assert set(CUDA_BACKENDS) <= set(BACKEND_NAMES) and set(CUDA_BACKENDS) <= set(GPU_BACKENDS)
+
+
+def test_suite_all_includes_ablation(tmp_path, monkeypatch):
+    from knapsack_cuda.bench import cli as cli_module
+
+    seen = {}
+    monkeypatch.setattr(cli_module, "_run_suites", lambda args, suites, backends, retry: seen.update(suites=suites))
+    assert cli.main(["--suite", "all", "--device", "cpu", "--out", str(tmp_path), "--single-process"]) == 0
+    assert seen["suites"] == ["a", "b", "cpu_scaling", "ablation"]
+
+
+def test_sanitizer_script_emulated():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "check_kernels_sanitizer.py"
+    result = subprocess.run([sys.executable, str(script), "--emulate"], capture_output=True, text=True, timeout=900)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "all kernels match" in result.stdout

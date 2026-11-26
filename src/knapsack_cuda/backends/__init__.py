@@ -12,12 +12,15 @@ from knapsack_cuda.backends.base import (
     Inputs,
 )
 
-BACKEND_NAMES = ("numba_ref", "numba_opt", "torch_naive", "cuda_v1")
-# Backends that run on the GPU when one is available.
-GPU_BACKENDS = ("torch_naive", "cuda_v1")
-# The reference implementations, and our own CUDA kernels (one per optimisation step).
+# Our CUDA kernels in ablation-ladder order: each level adds one optimisation.
+CUDA_BACKENDS = ("cuda_v1", "cuda_v2_rows", "cuda_v2_fused", "cuda_v2")
+# The CUDA kernels of the main suites (the intermediate levels run in the ablation suite only).
+MAIN_CUDA_BACKENDS = ("cuda_v1", "cuda_v2")
+# The reference implementations.
 BASELINE_BACKENDS = ("numba_ref", "numba_opt", "torch_naive")
-CUDA_BACKENDS = ("cuda_v1",)
+BACKEND_NAMES = (*BASELINE_BACKENDS, *CUDA_BACKENDS)
+# Backends that run on the GPU when one is available.
+GPU_BACKENDS = ("torch_naive", *CUDA_BACKENDS)
 
 
 def get_backend(
@@ -82,6 +85,7 @@ __all__ = [
     "BASELINE_BACKENDS",
     "CUDA_BACKENDS",
     "GPU_BACKENDS",
+    "MAIN_CUDA_BACKENDS",
     "DTYPES",
     "OPS",
     "REGULARIZERS",

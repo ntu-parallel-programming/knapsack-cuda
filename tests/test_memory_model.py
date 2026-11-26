@@ -81,3 +81,45 @@ def test_memory_estimates_keep_headroom(name, op):
     except BackendUnavailable as exc:
         pytest.skip(str(exc))
     assert backend.resident_tables(op) >= RESIDENT_TABLES[op] + 0.1
+
+
+CUDA_LEVELS = ["cuda_v1", "cuda_v2_rows", "cuda_v2_fused", "cuda_v2"]
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("name", CUDA_LEVELS)
+@pytest.mark.parametrize("op", ["value", "layer", "vjp", "step"])
+def test_cuda_memory_estimate_is_conservative(name, op):
+    """Measured peak CUDA memory of each level, in tables, stays below its resident_tables(op)."""
+    import numpy as np
+    import torch
+
+    from knapsack_cuda.backends import BackendUnavailable, get_backend
+    from knapsack_cuda.problems import make_large_capacity
+
+    if not torch.cuda.is_available():
+        pytest.skip("no GPU")
+    try:
+        backend = get_backend(name, device="cuda", dtype="float64")
+    except BackendUnavailable as exc:
+        pytest.skip(str(exc))
+    big = make_large_capacity(1, 40, 120_000, seed=1)
+    inputs = backend.prepare(big)
+    z = backend.to_device(np.ones((1, 40)))
+    backend.warm_up(inputs, "shannon", 5.0)  # tuning probes must not count
+    backend.vjp(backend.layer(backend.value(inputs, "shannon", 5.0)), z)  # first calls (build, caches)
+    torch.cuda.synchronize()
+    base = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    if op == "value":
+        out = backend.value(inputs, "shannon", 5.0)
+    elif op == "layer":
+        out = backend.layer(backend.value(inputs, "shannon", 5.0))
+    elif op == "vjp":
+        out = backend.vjp(backend.layer(backend.value(inputs, "shannon", 5.0)), z)
+    else:
+        out = backend.step(inputs, z, "shannon", 5.0)
+    torch.cuda.synchronize()
+    del out
+    table = 41 * 120_001 * 8
+    assert (torch.cuda.max_memory_allocated() - base) / table <= backend.resident_tables(op)
