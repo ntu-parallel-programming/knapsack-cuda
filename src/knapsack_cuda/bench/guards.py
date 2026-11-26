@@ -8,6 +8,8 @@ from pathlib import Path
 # Number of (B, n+1, C+1) tables resident while each op runs:
 # value: V, Q | layer: V, Q, E | sample: V, Q | vjp/step: V, Q, E, V-dot, E-dot.
 RESIDENT_TABLES = {"value": 2, "layer": 3, "sample": 2, "vjp": 5, "step": 5}
+# Extra fraction of a table for small arrays, page rounding and allocator noise.
+TABLE_HEADROOM = 0.1
 
 
 def table_bytes(op: str, batch: int, n: int, capacity: int, itemsize: int, tables: float | None = None) -> int:

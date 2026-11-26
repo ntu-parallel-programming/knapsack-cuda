@@ -261,3 +261,70 @@ def test_numba_opt_large_batch_uses_batch_parallelism():
 def test_backend_describe_defaults_to_empty():
     backend = get_backend("numba_ref", threads=1)
     assert backend.describe("value") == ""
+
+
+def _record_calls(monkeypatch, module, name, delay_first=0.0, delay=0.0):
+    """Wrap a numba_opt kernel, recording the item count of every call."""
+    import time
+
+    original = getattr(module, name)
+    calls = []
+
+    def wrapper(*args):
+        calls.append(args[0].shape[1] if args[0].ndim == 2 else args[0].shape)
+        time.sleep(delay_first if len(calls) == 1 else delay)
+        return original(*args)
+
+    monkeypatch.setattr(module, name, wrapper)
+    return calls
+
+
+def test_numba_opt_tuning_uses_a_small_probe(monkeypatch):
+    """Tuning must not run both strategies on the full problem."""
+    import numba
+
+    from knapsack_cuda.backends import numba_opt
+
+    if numba.config.NUMBA_NUM_THREADS < 2:
+        pytest.skip("needs at least 2 Numba threads")
+    batch_calls = _record_calls(monkeypatch, numba_opt, "_value_batch")
+    capacity_calls = _record_calls(monkeypatch, numba_opt, "_value_capacity")
+    p = make_knapsack(batch=1, n=200, seed=0)
+    backend = get_backend("numba_opt", dtype="float64", threads=None)
+    backend.value(backend.prepare(p), "shannon", GAMMA)
+    full = [n for n in batch_calls + capacity_calls if n == 200]
+    assert len(full) == 1, (batch_calls, capacity_calls)
+    assert all(n <= 16 for n in batch_calls + capacity_calls if n != 200)
+
+
+def test_numba_opt_warm_up_moves_tuning_out_of_the_call(monkeypatch):
+    import numba
+
+    from knapsack_cuda.backends import numba_opt
+
+    if numba.config.NUMBA_NUM_THREADS < 2:
+        pytest.skip("needs at least 2 Numba threads")
+    p = make_knapsack(batch=1, n=40, seed=0)
+    backend = get_backend("numba_opt", dtype="float64", threads=None)
+    inputs = backend.prepare(p)
+    backend.warm_up(inputs, "shannon", GAMMA)
+    batch_calls = _record_calls(monkeypatch, numba_opt, "_value_batch")
+    capacity_calls = _record_calls(monkeypatch, numba_opt, "_value_capacity")
+    backend.value(inputs, "shannon", GAMMA)
+    assert len(batch_calls) + len(capacity_calls) == 1
+
+
+def test_numba_opt_tuning_ignores_first_call_overhead(monkeypatch):
+    """A slow first call (JIT compile or cache load) must not decide the strategy."""
+    import numba
+
+    from knapsack_cuda.backends import numba_opt
+
+    if numba.config.NUMBA_NUM_THREADS < 2:
+        pytest.skip("needs at least 2 Numba threads")
+    _record_calls(monkeypatch, numba_opt, "_value_batch", delay_first=0.02, delay=0.02)
+    _record_calls(monkeypatch, numba_opt, "_value_capacity", delay_first=0.2, delay=0.0)
+    p = make_knapsack(batch=1, n=12, seed=0)
+    backend = get_backend("numba_opt", dtype="float64", threads=None)
+    backend.value(backend.prepare(p), "shannon", GAMMA)
+    assert backend.describe("value") == "parallel=capacity"

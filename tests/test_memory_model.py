@@ -67,3 +67,17 @@ def test_torch_naive_memory_estimate_is_conservative(dtype, op):
 def test_numba_opt_memory_estimate_is_conservative(op):
     result = measure("numba_opt", "float64", op, "tsallis")
     assert result["tables"] <= result["estimate"], result
+
+
+@pytest.mark.parametrize("name", ["numba_ref", "numba_opt", "torch_naive"])
+@pytest.mark.parametrize("op", ["value", "layer", "sample", "vjp", "step"])
+def test_memory_estimates_keep_headroom(name, op):
+    """Exact table counts leave no room for allocator noise (the gate would flake)."""
+    from knapsack_cuda.backends import BackendUnavailable, get_backend
+    from knapsack_cuda.bench.guards import RESIDENT_TABLES
+
+    try:
+        backend = get_backend(name)
+    except BackendUnavailable as exc:
+        pytest.skip(str(exc))
+    assert backend.resident_tables(op) >= RESIDENT_TABLES[op] + 0.1

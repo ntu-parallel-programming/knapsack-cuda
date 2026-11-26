@@ -127,13 +127,16 @@ class Backend(abc.ABC):
         Used by the benchmark's memory guard. Backends with large temporaries
         override this so the guard stays conservative.
         """
-        from knapsack_cuda.bench.guards import RESIDENT_TABLES
+        from knapsack_cuda.bench.guards import RESIDENT_TABLES, TABLE_HEADROOM
 
-        return RESIDENT_TABLES[op]
+        return RESIDENT_TABLES[op] + TABLE_HEADROOM
 
     def describe(self, op: str) -> str:
         """Backend-specific configuration used by the last ``op`` call (recorded in results)."""
         return ""
+
+    def warm_up(self, inputs: "Inputs", regularizer: str, gamma: float) -> None:
+        """Untimed per-shape preparation (e.g. tuning) before a configuration is measured."""
 
     def prepare(self, problem: Problem) -> Inputs:
         return Inputs(
