@@ -14,7 +14,7 @@ import pytest  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
 
 from knapsack_cuda.analysis import plots  # noqa: E402
-from knapsack_cuda.analysis.load import headline_baseline, load_results, speedup  # noqa: E402
+from knapsack_cuda.analysis.load import ablation_table, headline_baseline, load_results, speedup  # noqa: E402
 from knapsack_cuda.bench.env import collect_env  # noqa: E402
 from knapsack_cuda.bench.runner import run_cases  # noqa: E402
 from knapsack_cuda.bench.suites import SUITE_FILES, build_suite  # noqa: E402
@@ -106,7 +106,11 @@ def synthetic_failed_frame() -> pd.DataFrame:
     return df
 
 
-@pytest.mark.parametrize("fig_fn", FIGURES, ids=lambda f: f.__name__)
+# The ablation figures need CUDA rows, which a CPU-only run never has.
+ABLATION_FIGURES = [plots.fig_ablation, plots.fig_ablation_memory]
+
+
+@pytest.mark.parametrize("fig_fn", FIGURES + ABLATION_FIGURES, ids=lambda f: f.__name__)
 @pytest.mark.parametrize("frame", ["synthetic", "empty"])
 def test_figures_tolerate_missing_and_failed_rows(fig_fn, frame):
     df = synthetic_failed_frame() if frame == "synthetic" else synthetic_failed_frame().iloc[0:0]
@@ -198,7 +202,8 @@ def test_backend_colours_do_not_depend_on_call_order():
     importlib.reload(plots)
     second = {name: plots.backend_color(name) for name in ("zz_new_a", "zz_new_b")}
     assert first == second
-    assert plots.backend_color("cuda_v1") == "#519ced"
+    assert plots.backend_color("cuda_v1") == "#84b9f3"
+    assert plots.backend_color("cuda_v2") == "#1b64be"
     assert plots.backend_color("numba_opt") == "#f47230"
     assert plots.backend_color("torch_naive") == "#00b894"
     assert plots.backend_color("numba_ref") == "#f2a600"
@@ -213,3 +218,77 @@ def test_summary_table_with_custom_baseline(loaded):
     assert len(table) > 0
     assert any(v.startswith("numba_opt") for v in table["variant"])
     assert not any(v.startswith("numba_ref FP64 (1 thread)") for v in table["variant"])
+
+
+# ---------------------------------------------------------------------------
+# Ablation of the CUDA optimisation ladder
+# ---------------------------------------------------------------------------
+
+ABLATION_LEVELS = ["cuda_v1", "cuda_v2_rows", "cuda_v2_fused", "cuda_v2"]
+
+
+def synthetic_ablation_df(times: dict, peaks: dict | None = None, op="step", dtype="float32") -> pd.DataFrame:
+    peaks = peaks or {b: 1e9 for b in times}
+    rows = []
+    for constraint, batch, n, capacity, scale in (("knapsack", 256, 100, 275, 1.0), ("topk", 4096, 100, 10, 3.0)):
+        for backend, ms in times.items():
+            rows.append(
+                dict(device_tag="gpu", suite="ablation", backend=backend, device="cuda", dtype=dtype,
+                     threads=pd.NA, constraint=constraint, regularizer="shannon", op=op, batch=batch, n=n,
+                     capacity=capacity, num_samples=0, status="ok", median_ms=ms * scale,
+                     peak_mem_bytes=peaks[backend], variant=f"{backend}/cuda/{dtype}")
+            )  # fmt: skip
+    df = pd.DataFrame(rows)
+    df["threads"] = df["threads"].astype("Int64")
+    return df
+
+
+TIMES = {"cuda_v1": 10.0, "cuda_v2_rows": 5.0, "cuda_v2_fused": 4.0, "cuda_v2": 2.0}
+
+
+def test_ablation_table_speedups():
+    table = ablation_table(synthetic_ablation_df(TIMES), "gpu")
+    assert list(table.columns) == ABLATION_LEVELS[1:]
+    assert table.loc["Knapsack B=256 n=100 C=275"].tolist() == [2.0, 2.5, 5.0]
+    assert table.loc["Top-k B=4096 n=100 k=10"].tolist() == [2.0, 2.5, 5.0]
+
+
+def test_ablation_table_needs_the_baseline():
+    df = synthetic_ablation_df({k: v for k, v in TIMES.items() if k != "cuda_v1"})
+    assert ablation_table(df, "gpu").empty
+
+
+def _bar_heights(fig) -> list[float]:
+    return [round(p.get_height(), 9) for p in fig.axes[0].patches]
+
+
+def test_fig_ablation_bars():
+    fig = plots.fig_ablation(synthetic_ablation_df(TIMES), "gpu")
+    assert isinstance(fig, Figure)
+    assert sorted(_bar_heights(fig)) == sorted([2.0, 2.5, 5.0] * 2)
+    plots.plt.close(fig)
+
+
+def test_fig_ablation_memory_bars():
+    peaks = {"cuda_v1": 5e9, "cuda_v2_rows": 4e9, "cuda_v2_fused": 2e9, "cuda_v2": 2e9}
+    fig = plots.fig_ablation_memory(synthetic_ablation_df(TIMES, peaks), "gpu")
+    assert isinstance(fig, Figure)
+    assert sorted(_bar_heights(fig)) == sorted([0.8, 0.4, 0.4] * 2)
+    plots.plt.close(fig)
+
+
+def test_ablation_figures_without_cuda_rows(loaded):
+    df, envs = loaded
+    assert plots.fig_ablation(df, "mini", env=envs["mini"]) is None
+    assert plots.fig_ablation_memory(df, "mini", env=envs["mini"]) is None
+
+
+def _luminance(hex_color: str) -> float:
+    r, g, b = (int(hex_color[i : i + 2], 16) / 255 for i in (1, 3, 5))
+    lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in (r, g, b)]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def test_cuda_ramp_is_ordered():
+    lum = [_luminance(plots.backend_color(b)) for b in ABLATION_LEVELS]
+    assert all(a > b for a, b in zip(lum, lum[1:]))
