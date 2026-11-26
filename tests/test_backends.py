@@ -33,6 +33,9 @@ VARIANTS = [
     ("cuda_v1_emu", "cpu", "float64", 4),
     ("cuda_v1_emu", "cpu", "float32", 1),
     ("cuda_v1_emu", "cpu", "float32", 4),
+    ("cuda_v2_rows_emu", "cpu", "float64", 1),
+    ("cuda_v2_rows_emu", "cpu", "float64", 4),
+    ("cuda_v2_rows_emu", "cpu", "float32", 4),
 ]
 
 
@@ -386,3 +389,8 @@ def test_cuda_v1_long_fp64_launch():
     want = ref.value(ref.prepare(p), "shannon", GAMMA).v_final
     got = backend.to_numpy(backend.value(backend.prepare(p), "shannon", GAMMA).v_final)
     np.testing.assert_allclose(got, want, rtol=1e-9)
+
+
+def test_rows_backend_resident_tables():
+    b = get_backend("cuda_v2_rows_emu", dtype="float64", threads=2)
+    assert [b.resident_tables(op) for op in ("value", "layer", "vjp", "step")] == pytest.approx([1.2, 2.2, 4.2, 4.2])

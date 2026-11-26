@@ -169,3 +169,60 @@ def test_value_v2_empty_shapes(emu):
     v, q = emu.value_v2(th(p)[:, :0].contiguous(), w(p)[:, :0].contiguous(), 7, GAMMA, 0, 0, 2, False, True)
     assert torch.equal(v, torch.zeros(2, dtype=torch.float64))
     assert torch.equal(q, torch.zeros(2, 1, 8, dtype=torch.float64))
+
+
+# ---------------------------------------------------------------------------
+# L1 layer and vjp (rows in shared memory, tables kept)
+# ---------------------------------------------------------------------------
+
+
+def official_all(p, regularizer):
+    values, v_table, q_table = official_value(p, regularizer)
+    y, e_table = dk.dp_layer(v_table, q_table, p.weights)
+    z = np.random.default_rng(3).standard_normal(p.theta.shape)
+    vjp = dk.dp_vjp(z, v_table, q_table, e_table, GAMMA, p.weights, regularizer)
+    return q_table, y, e_table, z, vjp
+
+
+@pytest.mark.parametrize("problem_key", list(PROBLEMS))
+@pytest.mark.parametrize("regularizer", list(REGULARIZER_CODES))
+@pytest.mark.parametrize("schedule", ["forward", "reverse"])
+def test_rows_level_tables_match_official(emu, problem_key, regularizer, schedule):
+    p = PROBLEMS[problem_key]()
+    q_table, y_ref, e_ref, _, _ = official_all(p, regularizer)
+    y, E = emu.layer_v2(torch.as_tensor(q_table), w(p), False, 3, False, True, schedule=schedule)
+    np.testing.assert_allclose(E.numpy(), e_ref, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(y.numpy(), y_ref, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("problem_key", list(PROBLEMS))
+@pytest.mark.parametrize("regularizer", list(REGULARIZER_CODES))
+@pytest.mark.parametrize("schedule", ["forward", "reverse"])
+@pytest.mark.parametrize("allow_shared", [True, False])
+def test_rows_level_vjp_matches_official(emu, problem_key, regularizer, schedule, allow_shared):
+    p = PROBLEMS[problem_key]()
+    q_table, _, e_table, z, vjp_ref = official_all(p, regularizer)
+    out = emu.vjp_v2(torch.as_tensor(q_table), torch.as_tensor(e_table), w(p), torch.as_tensor(z), GAMMA,
+                     REGULARIZER_CODES[regularizer], False, 3, False, allow_shared, schedule=schedule)  # fmt: skip
+    scale = max(1.0, float(np.abs(vjp_ref).max()))
+    np.testing.assert_allclose(out.numpy(), vjp_ref, rtol=1e-9, atol=1e-9 * scale)
+
+
+def test_rows_level_layer_equals_v1_bitwise(emu):
+    p = PROBLEMS["knapsack"]()
+    _, _, q = emu.value(th(p), w(p), p.capacity, GAMMA, 0, 2, 3)
+    y1, E1 = emu.layer(q, w(p), 3)
+    y2, E2 = emu.layer_v2(q, w(p), False, 3, False, True)
+    assert torch.equal(E2, E1) and torch.equal(y2, y1)
+
+
+def test_rows_level_empty_shapes(emu):
+    q = torch.zeros(0, 4, 6, dtype=torch.float64)
+    y, E = emu.layer_v2(q, torch.zeros(0, 3, dtype=torch.int64), False, 2, False, True)
+    assert y.shape == (0, 3) and E.shape == (0, 4, 6)
+    q = torch.zeros(2, 1, 6, dtype=torch.float64)
+    weights = torch.zeros(2, 0, dtype=torch.int64)
+    y, E = emu.layer_v2(q, weights, False, 2, False, True)
+    assert y.shape == (2, 0) and torch.equal(E[:, 0, :], torch.tensor([[0, 0, 0, 0, 0, 1.0]] * 2))
+    out = emu.vjp_v2(q, E, weights, torch.zeros(2, 0, dtype=torch.float64), GAMMA, 0, False, 2, False, True)
+    assert out.shape == (2, 0)

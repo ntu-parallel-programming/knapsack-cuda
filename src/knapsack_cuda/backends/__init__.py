@@ -49,6 +49,11 @@ def get_backend(
         from knapsack_cuda.backends.cuda_v1 import EmulatedCudaV1Backend
 
         return EmulatedCudaV1Backend(device=device, dtype=dtype, threads=threads, **options)
+    if name == "cuda_v2_rows_emu":
+        # Test-only: the cuda_v2_rows kernel bodies emulated on the CPU.
+        from knapsack_cuda.backends.cuda_v2 import EmulatedCudaV2RowsBackend
+
+        return EmulatedCudaV2RowsBackend(device=device, dtype=dtype, threads=threads, **options)
     if name == "torch_naive":
         from knapsack_cuda.backends.torch_naive import TorchNaiveBackend
 

@@ -109,4 +109,113 @@ KC_D void value_rows_body(const Ctx& ctx, const T* theta, const int64_t* weights
   }
 }
 
+// Algorithm 2, backward recursion with the E rows in two ping-pong buffers.
+// kFuse = false (L1): every E row is also written to the global E table and y
+// is assembled afterwards by the row-dot kernel. kFuse = true (L2): no E table;
+// the step that computes E[i] from E[i+1] also accumulates
+// y[b, i] = sum_c E[i+1, c] Q[i+1, c] through the deferred row sums.
+template <class Ctx, class T, bool kFuse>
+KC_D void layer_rows_body(const Ctx& ctx, const T* Q, const int64_t* weights, int64_t n, int64_t C, T* rows,
+                          T* slots, T* E, T* y) {
+  const int64_t b = ctx.instance;
+  const int64_t width = C + 1;
+  T* last = row_buffer(rows, n, width);
+  for (int64_t c = ctx.tid; c < width; c += ctx.nthreads) {
+    const T e = (c == C) ? T(1) : T(0);
+    last[c] = e;
+    if constexpr (!kFuse) E[table_offset(b, n, c, n, width)] = e;
+  }
+  ctx.sync();
+  for (int64_t i = n - 1; i >= 0; --i) {
+    const int64_t w_next = weights[b * n + i];
+    const T* up_row = row_buffer(rows, i + 1, width);
+    T* cur = row_buffer(rows, i, width);
+    T partial = T(0);
+    for (int64_t c = ctx.tid; c < width; c += ctx.nthreads) {
+      const T q_up = Q[table_offset(b, i + 1, c, n, width)];
+      const T e_up = up_row[c];
+      T val = e_up * (T(1) - q_up);
+      if (c + w_next <= C) {
+        val += up_row[c + w_next] * Q[table_offset(b, i + 1, c + w_next, n, width)];
+      }
+      cur[c] = val;
+      if constexpr (kFuse) {
+        partial += e_up * q_up;
+      } else {
+        E[table_offset(b, i, c, n, width)] = val;
+      }
+    }
+    if constexpr (kFuse) row_sum_post(ctx, partial, slots, i);
+    ctx.sync();
+    if constexpr (kFuse) {
+      if (ctx.tid == 0) y[b * n + i] = row_sum_collect(ctx, slots, i);
+    }
+  }
+}
+
+// Algorithm 4, forward recursion with the V-dot rows in two ping-pong buffers;
+// every row is also written to the V-dot table (the backward reads it).
+template <class Ctx, class T>
+KC_D void vdot_rows_body(const Ctx& ctx, const T* Q, const int64_t* weights, const T* z, int64_t n, int64_t C,
+                         T* rows, T* Vd) {
+  const int64_t b = ctx.instance;
+  const int64_t width = C + 1;
+  for (int64_t c = ctx.tid; c < width; c += ctx.nthreads) {
+    rows[c] = T(0);
+    Vd[table_offset(b, 0, c, n, width)] = T(0);
+  }
+  ctx.sync();
+  for (int64_t i = 1; i <= n; ++i) {
+    const T zi = z[b * n + (i - 1)];
+    const int64_t wi = weights[b * n + (i - 1)];
+    const T* prev = row_buffer(rows, i - 1, width);
+    T* cur = row_buffer(rows, i, width);
+    for (int64_t c = ctx.tid; c < width; c += ctx.nthreads) {
+      const T q = Q[table_offset(b, i, c, n, width)];
+      const T pick = (c >= wi) ? prev[c - wi] + zi : T(0);
+      const T val = pick * q + prev[c] * (T(1) - q);
+      cur[c] = val;
+      Vd[table_offset(b, i, c, n, width)] = val;
+    }
+    ctx.sync();
+  }
+}
+
+// Algorithm 4, backward recursion of L1: E-dot rows in two ping-pong buffers,
+// also written to the E-dot table for the row-dot assembly; E from its table.
+template <class Ctx, class T>
+KC_D void edot_rows_body(const Ctx& ctx, const T* Q, const T* E, const T* Vd, const int64_t* weights, const T* z,
+                         int64_t n, int64_t C, T gamma, int reg, T* rows, T* Ed) {
+  const int64_t b = ctx.instance;
+  const int64_t width = C + 1;
+  T* last = row_buffer(rows, n, width);
+  for (int64_t c = ctx.tid; c < width; c += ctx.nthreads) {
+    last[c] = T(0);
+    Ed[table_offset(b, n, c, n, width)] = T(0);
+  }
+  ctx.sync();
+  for (int64_t i = n - 1; i >= 0; --i) {
+    const int64_t w_next = weights[b * n + i];
+    const T z_next = z[b * n + i];
+    const T* up_row = row_buffer(rows, i + 1, width);
+    T* cur = row_buffer(rows, i, width);
+    for (int64_t c = ctx.tid; c < width; c += ctx.nthreads) {
+      const int64_t up = table_offset(b, i + 1, c, n, width);
+      const T vd = Vd[table_offset(b, i, c, n, width)];
+      const T q_skip = Q[up];
+      const T prev_skip = (c >= w_next) ? Vd[table_offset(b, i, c - w_next, n, width)] : T(0);
+      T val = up_row[c] * (T(1) - q_skip) - E[up] * dq_dv(q_skip, gamma, reg) * (prev_skip - vd + z_next);
+      if (c + w_next <= C) {
+        const int64_t pick = table_offset(b, i + 1, c + w_next, n, width);
+        const T q_pick = Q[pick];
+        val += up_row[c + w_next] * q_pick +
+               E[pick] * dq_dv(q_pick, gamma, reg) * (vd - Vd[table_offset(b, i, c + w_next, n, width)] + z_next);
+      }
+      cur[c] = val;
+      Ed[table_offset(b, i, c, n, width)] = val;
+    }
+    ctx.sync();
+  }
+}
+
 }  // namespace kc
