@@ -1,0 +1,68 @@
+[project]
+name = "knapsack-cuda"
+version = "0.1.0"
+description = "Baselines, benchmarks and (later) CUDA kernels for differentiable Knapsack and Top-k dynamic programs."
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "numpy>=2.3",
+    "numba>=0.68",
+]
+
+[project.optional-dependencies]
+# Exactly one of these extras selects the PyTorch build (see [tool.uv] conflicts).
+cpu = ["torch==2.14.1"]
+cu126 = ["torch==2.14.1"]
+cu130 = ["torch==2.14.1"]
+
+[dependency-groups]
+dev = ["pytest>=9"]
+notebook = [
+    "pandas>=2.2",
+    "matplotlib>=3.9",
+    "jupyterlab>=4",
+    "nbconvert>=7",
+    "ipykernel>=6",
+]
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
+
+[tool.uv]
+default-groups = ["dev", "notebook"]
+conflicts = [
+    [
+        { extra = "cpu" },
+        { extra = "cu126" },
+        { extra = "cu130" },
+    ],
+]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu126", extra = "cu126" },
+    { index = "pytorch-cu130", extra = "cu130" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "cuda: requires a CUDA-capable GPU (skipped otherwise)",
+]
