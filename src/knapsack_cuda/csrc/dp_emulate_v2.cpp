@@ -10,6 +10,7 @@
 
 #include "dp_bodies_v2.h"
 #include "dp_emulate_sched.h"
+#include "dp_launch.h"
 
 namespace kc_emu {
 
@@ -72,9 +73,21 @@ at::Tensor warp_sum_probe(at::Tensor values, int64_t warp_width, const std::stri
   return out;
 }
 
+// (threads, groups_per_block, rows_in_shared, shared_bytes, grid)
+pybind11::tuple launch_plan(int64_t batch, int64_t width, int64_t itemsize, int64_t rows, int64_t threads,
+                            bool warp_groups, bool allow_shared_rows, int64_t shared_limit, int64_t warp_width) {
+  const kc::LaunchPlan p = kc::plan_launch(batch, width, static_cast<int>(itemsize), static_cast<int>(rows),
+                                           static_cast<int>(threads), warp_groups, allow_shared_rows, shared_limit,
+                                           static_cast<int>(warp_width));
+  return pybind11::make_tuple(p.threads, p.groups_per_block, p.rows_in_shared, p.shared_bytes, p.grid);
+}
+
 }  // namespace
 
 void register_v2(pybind11::module& m) {
+  m.def("launch_plan", &launch_plan, "launch plan of the v2 kernels", pybind11::arg("batch"), pybind11::arg("width"),
+        pybind11::arg("itemsize"), pybind11::arg("rows"), pybind11::arg("threads"), pybind11::arg("warp_groups"),
+        pybind11::arg("allow_shared_rows"), pybind11::arg("shared_limit"), pybind11::arg("warp_width") = 32);
   m.def("_race_probe", &race_probe, "Pascal recurrence on ping-pong rows (scheduler test)");
   m.def("_divergent_sync_v2", &divergent_sync_v2, "only thread 0 reaches the barrier (scheduler test)");
   m.def("_warp_sum_probe", &warp_sum_probe, "deferred per-row sums (reduction test)");

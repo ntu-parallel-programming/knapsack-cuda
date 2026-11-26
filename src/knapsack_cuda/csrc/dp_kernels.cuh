@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "dp_bodies.h"
+#include "dp_launch.h"
 
 namespace kc {
 
@@ -17,20 +18,6 @@ struct CudaCtx {
 
 __device__ __forceinline__ CudaCtx cuda_ctx() {
   return CudaCtx{static_cast<int64_t>(blockIdx.x), static_cast<int>(threadIdx.x), static_cast<int>(blockDim.x)};
-}
-
-// Largest block the launchers use. __launch_bounds__ makes the compiler keep
-// the block kernels within the register budget of a 1024-thread block on any
-// toolkit version, so wide launches cannot fail with "too many resources".
-#define KC_MAX_BLOCK 1024
-
-// Threads per block: an explicit override, else the next power of two of the
-// row width clamped to [32, 1024] (always a multiple of the warp size).
-inline int threads_for_width(int64_t width, int64_t threads_per_block) {
-  if (threads_per_block > 0) return static_cast<int>(threads_per_block);
-  int threads = 32;
-  while (threads < width && threads < KC_MAX_BLOCK) threads *= 2;
-  return threads;
 }
 
 template <class T>
