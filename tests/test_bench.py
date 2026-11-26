@@ -13,7 +13,7 @@ from knapsack_cuda.bench.runner import CSV_COLUMNS, run_cases
 from knapsack_cuda.bench.suites import Case, Variant, build_suite
 from knapsack_cuda.problems import case_seed, knapsack_capacity
 
-FAST = ["--min-total-seconds", "0"]
+FAST = ["--min-total-seconds", "0", "--single-process"]
 
 
 def read_rows(path):
@@ -151,6 +151,14 @@ def test_build_suite_grids():
     b = build_suite("b", gpu_device="cuda", max_threads=20)
     assert {c.capacity for c in b} == {1_000, 3_000, 10_000, 30_000, 100_000, 300_000, 1_000_000}
     assert {c.batch for c in b} == {1, 8} and {c.n for c in b} == {100, 1000}
+
+    cuda_variants = {(c.variant.backend, c.variant.dtype) for c in cases if c.variant.backend == "cuda_v1"}
+    assert cuda_variants == {("cuda_v1", "float32"), ("cuda_v1", "float64")}
+    assert {c.variant.device for c in cases if c.variant.backend == "cuda_v1"} == {"cuda"}
+    assert any(c.variant.backend == "cuda_v1" for c in build_suite("b", gpu_device="cuda", max_threads=20))
+    assert any(c.variant.backend == "cuda_v1" for c in build_suite("quick", gpu_device="cuda", max_threads=20))
+    for name in ("quick", "a", "b"):
+        assert not any(c.variant.backend == "cuda_v1" for c in build_suite(name, gpu_device="cpu", max_threads=20))
 
     scaling = build_suite("cpu_scaling", gpu_device="cuda", max_threads=4)
     assert {c.variant.threads for c in scaling} == {1, 2, 4}
@@ -413,3 +421,36 @@ def test_p_core_count_detection():
     assert p_core_count("Intel(R) Core(TM) Ultra 7 265K") == 8
     assert p_core_count("AMD Ryzen 9 7950X 16-Core Processor") is None
     assert p_core_count(None) is None
+
+
+def _fake_children(monkeypatch, codes):
+    import subprocess as sp
+
+    from knapsack_cuda.bench import cli as cli_module
+
+    calls = []
+
+    def fake_run(cmd, *args, **kwargs):
+        calls.append(cmd)
+        return sp.CompletedProcess(cmd, codes[len(calls) - 1])
+
+    monkeypatch.setattr(cli_module.subprocess, "run", fake_run)
+    return calls
+
+
+def test_default_run_uses_two_processes(tmp_path, monkeypatch):
+    calls = _fake_children(monkeypatch, [0, 0])
+    argv = ["--suite", "quick", "--device", "cpu", "--out", str(tmp_path), "--tag", "t"]
+    assert cli.main(argv) == 0
+    assert len(calls) == 2
+    for cmd, group in zip(calls, ("numba_ref,numba_opt,torch_naive", "cuda_v1")):
+        assert cmd[1:3] == ["-m", "knapsack_cuda.bench.cli"]
+        assert cmd[3 : 3 + len(argv)] == argv
+        assert cmd[-3:] == ["--backends", group, "--single-process"]
+    assert not (tmp_path / "t").exists()  # the parent itself runs nothing
+
+
+def test_child_failure_is_returned(tmp_path, monkeypatch):
+    calls = _fake_children(monkeypatch, [3, 0])
+    assert cli.main(["--suite", "quick", "--device", "cpu", "--out", str(tmp_path)]) == 3
+    assert len(calls) == 2  # our CUDA backends still run after a baseline failure

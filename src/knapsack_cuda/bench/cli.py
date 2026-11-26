@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
-from knapsack_cuda.backends import BACKEND_NAMES, GPU_BACKENDS
+from knapsack_cuda.backends import BACKEND_NAMES, BASELINE_BACKENDS, CUDA_BACKENDS, GPU_BACKENDS
 from knapsack_cuda.bench.runner import STATUSES, run
 from knapsack_cuda.bench.suites import SUITES
 
@@ -25,6 +26,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mem-fraction", type=float, default=0.8, help="fraction of free memory an op may use (default: 0.8)")
     p.add_argument("--min-total-seconds", type=float, default=0.5, help="minimum measured time per case (default: 0.5)")
     p.add_argument("--resume", action="store_true", help="keep existing rows and only run missing cases")
+    p.add_argument(
+        "--single-process",
+        action="store_true",
+        help="run every backend in this process (default: baselines and our CUDA kernels in two child processes)",
+    )
     p.add_argument(
         "--retry",
         default="",
@@ -52,7 +58,23 @@ def _cuda_misconfigured(device: str, backends: set[str] | None) -> str | None:
     return None
 
 
+def _run_isolated(argv: list[str]) -> int:
+    """Baselines first, then our CUDA kernels, each in its own process.
+
+    A crash of our kernels (e.g. an illegal memory access) breaks the CUDA
+    context of its process only, so the baseline rows stay valid.
+    """
+    first_failure = 0
+    for group in (BASELINE_BACKENDS, CUDA_BACKENDS):
+        cmd = [sys.executable, "-m", "knapsack_cuda.bench.cli", *argv, "--backends", ",".join(group), "--single-process"]
+        code = subprocess.run(cmd).returncode
+        if code and not first_failure:
+            first_failure = code
+    return first_failure
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
     args = parser.parse_args(argv)
     suites = ["a", "b", "cpu_scaling"] if args.suite == "all" else [args.suite]
@@ -71,6 +93,8 @@ def main(argv: list[str] | None = None) -> int:
     if problem:
         print(f"error: {problem}", file=sys.stderr)
         return 2
+    if backends is None and not args.single_process:
+        return _run_isolated(argv)
     run(
         suites,
         out_root=Path(args.out),
@@ -85,3 +109,7 @@ def main(argv: list[str] | None = None) -> int:
         cli_args=vars(args),
     )
     return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
