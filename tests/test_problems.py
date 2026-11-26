@@ -61,3 +61,9 @@ def test_make_problem_dispatch():
 def test_case_seed_stable():
     assert case_seed("knapsack", 32, 50, 137) == 386408111
     assert case_seed("knapsack", 32, 50, 137, base=5) == 386408116
+
+
+def test_topk_k_rounds_half_up():
+    assert topk_k(25) == 3
+    assert topk_k(15) == 2
+    assert topk_k(250) == 25

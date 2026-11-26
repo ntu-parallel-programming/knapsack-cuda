@@ -45,8 +45,8 @@ def knapsack_capacity(n: int) -> int:
 
 
 def topk_k(n: int) -> int:
-    """Default subset size for Top-k benchmarks: 10% of the items."""
-    return max(1, round(0.1 * n))
+    """Default subset size for Top-k benchmarks: 10% of the items, rounded half up."""
+    return max(1, (n + 5) // 10)
 
 
 def pyepo_theta(
