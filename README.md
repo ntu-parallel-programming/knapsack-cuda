@@ -33,7 +33,7 @@ tests/                         correctness tests (pytest)
 | Backend | What it is | Precision | Parallelism |
 |---|---|---|---|
 | `numba_ref` | The official `diff_knapsack.py`, called unchanged ("as published"). | FP64 | Numba `prange`, batch only (nested `prange` loops are serialised by Numba) |
-| `numba_opt` | Same recursions and `-inf` semantics, with integer instead of string dispatch. **Headline CPU baseline** at all threads. | FP32 / FP64 | Over the batch, or over capacities within each DP row for small batches with wide rows |
+| `numba_opt` | Same recursions and `-inf` semantics, with integer instead of string dispatch. **Headline CPU baseline** at all threads. | FP32 / FP64 | Over the batch, or over capacities within each DP row. For batches smaller than the thread count, both strategies are timed once per shape and the faster one is used (recorded in `backend_config`) |
 | `torch_naive` | PyTorch eager: batched tensor ops per DP row, Python loop over items. | FP32 / FP64 | Vectorised over (batch, capacity), with O(n) kernel launches |
 
 Why `numba_opt` exists: the official helpers compare string arguments
@@ -55,18 +55,22 @@ brute-force enumeration (`tests/`).
    Its major version must match the PyTorch extra:
    12.x for `cu126` (default), or 13.x for `cu130` (requires driver >= 580).
    The toolkit (`nvcc`) is needed for the upcoming CUDA extension. The baselines only need the driver.
-3. Give WSL2 enough memory. By default it gets 50% of host RAM (16 GB of 32 GB). Create
+3. In the NVIDIA Control Panel on Windows, set *Manage 3D settings > CUDA - Sysmem Fallback Policy*
+   to *Prefer No Sysmem Fallback*. Otherwise the driver may silently move GPU allocations to host
+   memory when the GPU is full, which produces very slow timings instead of an out-of-memory error.
+   The runner also marks rows whose peak GPU memory exceeds the device memory as `oom`.
+4. Give WSL2 enough memory. By default it gets 50% of host RAM (16 GB of 32 GB). Create
    `%UserProfile%\.wslconfig` on Windows:
    ```ini
    [wsl2]
    memory=28GB
    ```
    then run `wsl --shutdown` from PowerShell. The memory guard reads `MemAvailable` inside WSL.
-4. Optional, for Times New Roman in figures (otherwise the Times-like STIX font is used):
+5. Optional, for Times New Roman in figures (otherwise the Times-like STIX font is used):
    ```bash
    sudo apt install ttf-mscorefonts-installer && rm -rf ~/.cache/matplotlib
    ```
-5. Install [uv](https://docs.astral.sh/uv/) and the environment:
+6. Install [uv](https://docs.astral.sh/uv/) and the environment:
    ```bash
    uv sync --extra cu126
    ```
@@ -87,21 +91,27 @@ overnight run is the intended use. Results go to `results/<device-tag>/` (e.g.
 `results/rtx4090/`). Commit that directory afterwards.
 
 Run it on an otherwise idle machine. Other CPU-heavy processes (including a second benchmark
-or test run) distort the multi-threaded CPU timings considerably.
+or test run) distort the multi-threaded CPU timings considerably. For an overnight run, start it
+inside `tmux` (or with `nohup`), and disable sleep and automatic update restarts on Windows.
+If `nvidia-smi` is available but PyTorch cannot use CUDA, the script stops immediately instead of
+silently benchmarking the CPU.
 
 Useful variants (arguments are forwarded to `scripts/run_benchmarks.py`):
 
 ```bash
 bash scripts/run_benchmarks.sh --suite quick          # about a minute, smoke test
 bash scripts/run_benchmarks.sh --suite a --resume     # continue an interrupted run
-bash scripts/run_benchmarks.sh --backends numba_opt,torch_naive --resume  # add/redo backends only
+bash scripts/run_benchmarks.sh --resume --retry error,unavailable  # also re-run failed rows
+bash scripts/run_benchmarks.sh --backends torch_naive # re-run one backend, keep the others' rows
 TORCH_EXTRA=cu130 bash scripts/run_benchmarks.sh      # CUDA 13 wheels
 uv run python scripts/run_benchmarks.py --help        # all options, without the sync/test gate
 ```
 
 `--resume` keeps existing rows and runs only missing ones, also after a crash that left a
-truncated CSV line. New backends (e.g. the CUDA extension) are added to an existing results
-directory this way without re-running the baselines.
+truncated CSV record. With `--retry STATUS,...` it also re-runs rows with those statuses.
+`--backends NAME,...` without `--resume` replaces only the rows of those backends and keeps
+every other backend's rows, so new backends (e.g. the CUDA extension) are added to an existing
+results directory without re-running the baselines.
 
 ### Suites
 
@@ -125,7 +135,7 @@ hidden-layer forward and backward pass). gamma = 5 throughout (the paper's value
   start-up. Its overhead is reported separately as `compile_ms`.
 * Each configuration gets at least 5 timed calls and 0.5 s in total, and at most 100 calls. Once a call exceeds 10 s, 3 calls are taken.
   CUDA calls are timed with CUDA events around a synchronised call, CPU calls with `perf_counter_ns`.
-* Guards keep a run bounded: configurations whose estimated tables exceed 80% of free memory are
+* Guards keep a run bounded: configurations whose estimated memory exceeds 80% of free memory are
   recorded as `oom_predicted`. A call over `--max-call-seconds` (60 s) is recorded as
   `timeout_single` and larger configurations of that series as `skipped_time`.
 * Each row records the max absolute error of the op's output against `numba_opt` FP64
@@ -149,9 +159,10 @@ is stored.
 | `status` | `ok`, `timeout_single`, `skipped_time`, `oom_predicted`, `oom`, `unavailable` or `error` (details in `error`) |
 | `repeats, median_ms, p10_ms, p90_ms, mean_ms, std_ms` | timing statistics over the timed calls |
 | `compile_ms` | first-call overhead (JIT / warmup) |
-| `est_table_bytes` | analytic memory of the DP tables resident during the op |
+| `est_table_bytes` | estimated peak memory of the op (backend-specific model, checked against measurements in `tests/test_memory_model.py`) |
 | `peak_mem_bytes` | measured peak CUDA memory (GPU backends only) |
 | `max_abs_err_value, max_abs_err_y, max_abs_err_vjp` | error against the FP64 reference |
+| `backend_config` | backend-specific configuration used, e.g. the `numba_opt` parallel strategy |
 | `run_id` | which entry of `env.json`'s `runs` produced the row |
 
 ## Evaluation notebook
