@@ -8,6 +8,7 @@ Both extensions compile on first use with ``torch.utils.cpp_extension.load``
 from __future__ import annotations
 
 import functools
+import os
 from pathlib import Path
 
 from knapsack_cuda.backends.base import BackendUnavailable
@@ -40,14 +41,10 @@ def load_emulation():
         raise _failure("CPU emulation extension", exc) from exc
 
 
-@functools.cache
-def load_cuda():
-    """The cuda_v1 CUDA extension, built for the current GPU on first use.
+_cuda_state: dict[str, object] = {}
 
-    Set ``TORCH_CUDA_ARCH_LIST`` (e.g. ``"8.9"``) to force the architecture.
-    Only successful builds are cached, so a fixed environment is picked up by
-    the next call.
-    """
+
+def _build_cuda():
     import torch
 
     if not torch.cuda.is_available():
@@ -59,14 +56,41 @@ def load_cuda():
             "cannot build cuda_v1: no CUDA Toolkit (nvcc) found. Install the CUDA Toolkit whose major "
             f"version matches torch's CUDA {torch.version.cuda} and set CUDA_HOME if it is not on PATH"
         )
+    cuda_flags = ["-O3", "-lineinfo"]
+    host = os.environ.get("CUDAHOSTCXX")
+    if host:
+        cuda_flags += ["-ccbin", host]  # nvcc host compiler (e.g. an older g++ for an older toolkit)
     try:
         return cpp_extension.load(
             name="knapsack_cuda_v1",
             sources=[str(CSRC / "dp_cuda.cu"), str(CSRC / "dp_binding.cpp")],
             extra_include_paths=[str(CSRC)],
-            extra_cuda_cflags=["-O3", "-lineinfo"],
+            extra_cuda_cflags=cuda_flags,
             extra_cflags=["-O3"],
             verbose=False,
         )
     except Exception as exc:  # noqa: BLE001 - surfaced as BackendUnavailable
         raise _failure("cuda_v1 CUDA extension", exc) from exc
+
+
+def load_cuda():
+    """The cuda_v1 CUDA extension, built for the current GPU on first use.
+
+    Set ``TORCH_CUDA_ARCH_LIST`` (e.g. ``"8.9"``) to force the architecture and
+    ``CUDAHOSTCXX`` to choose nvcc's host compiler. The outcome, success or
+    failure, is cached for the life of the process, so a failing build is not
+    retried by every test or benchmark case.
+    """
+    if "module" in _cuda_state:
+        return _cuda_state["module"]
+    if "error" in _cuda_state:
+        raise _cuda_state["error"]
+    try:
+        _cuda_state["module"] = _build_cuda()
+    except BackendUnavailable as exc:
+        _cuda_state["error"] = exc
+        raise
+    return _cuda_state["module"]
+
+
+load_cuda.cache_clear = _cuda_state.clear  # type: ignore[attr-defined]

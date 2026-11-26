@@ -1,8 +1,10 @@
 // Host launchers of the cuda_v1 kernels (ATen tensors in, ATen tensors out).
+// Only the stream API is needed: ATen/cuda/CUDAContext.h would also pull in
+// cuBLAS/cuSPARSE/cuSOLVER headers that a minimal toolkit does not ship.
 #include <ATen/ATen.h>
-#include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAGuard.h>
+#include <c10/cuda/CUDAStream.h>
 
 #include <vector>
 
@@ -37,7 +39,7 @@ std::vector<at::Tensor> value(at::Tensor theta, at::Tensor weights, int64_t capa
   auto v_final = at::empty({batch}, theta.options());
   if (batch == 0) return {v_final, V, Q};
   const int threads = kc::threads_for_width(width, threads_per_block);
-  auto stream = at::cuda::getCurrentCUDAStream();
+  auto stream = c10::cuda::getCurrentCUDAStream();
   AT_DISPATCH_FLOATING_TYPES(theta.scalar_type(), "kc_value", [&] {
     kc::value_kernel<scalar_t><<<batch, threads, 0, stream>>>(
         theta.data_ptr<scalar_t>(), weights.data_ptr<int64_t>(), n, capacity, static_cast<scalar_t>(gamma),
@@ -58,7 +60,7 @@ std::vector<at::Tensor> layer(at::Tensor Q, at::Tensor weights, int64_t threads_
   auto y = at::empty({batch, n}, Q.options());
   if (batch == 0) return {y, E};
   const int threads = kc::threads_for_width(width, threads_per_block);
-  auto stream = at::cuda::getCurrentCUDAStream();
+  auto stream = c10::cuda::getCurrentCUDAStream();
   AT_DISPATCH_FLOATING_TYPES(Q.scalar_type(), "kc_layer", [&] {
     kc::layer_kernel<scalar_t><<<batch, threads, 0, stream>>>(Q.data_ptr<scalar_t>(), weights.data_ptr<int64_t>(), n,
                                                               C, E.data_ptr<scalar_t>());
@@ -86,7 +88,7 @@ at::Tensor sample(at::Tensor Q, at::Tensor weights, at::Tensor noise, int64_t th
   if (total == 0) return out;
   const int threads = threads_per_block > 0 ? static_cast<int>(threads_per_block) : 256;
   const int64_t grid = (total + threads - 1) / threads;
-  auto stream = at::cuda::getCurrentCUDAStream();
+  auto stream = c10::cuda::getCurrentCUDAStream();
   AT_DISPATCH_FLOATING_TYPES(Q.scalar_type(), "kc_sample", [&] {
     kc::sample_kernel<scalar_t><<<grid, threads, 0, stream>>>(Q.data_ptr<scalar_t>(), weights.data_ptr<int64_t>(),
                                                               noise.data_ptr<scalar_t>(), out.data_ptr<scalar_t>(),
@@ -112,7 +114,7 @@ at::Tensor vjp(at::Tensor Q, at::Tensor E, at::Tensor weights, at::Tensor z, dou
   auto out = at::empty({batch, n}, Q.options());
   if (batch == 0) return out;
   const int threads = kc::threads_for_width(width, threads_per_block);
-  auto stream = at::cuda::getCurrentCUDAStream();
+  auto stream = c10::cuda::getCurrentCUDAStream();
   AT_DISPATCH_FLOATING_TYPES(Q.scalar_type(), "kc_vjp", [&] {
     const scalar_t g = static_cast<scalar_t>(gamma);
     const int reg = static_cast<int>(regularizer);
