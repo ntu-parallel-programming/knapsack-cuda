@@ -19,7 +19,7 @@ import sys
 import numpy as np
 
 from knapsack_cuda.backends import get_backend
-from knapsack_cuda.problems import make_knapsack, make_topk
+from knapsack_cuda.problems import make_knapsack, make_large_capacity, make_topk
 
 GAMMA = 5.0
 
@@ -41,9 +41,14 @@ EMULATED_CONFIGS = [
     ("cuda_v2_emu", {"launch": "warp2", "allow_shared_rows": False}),
     ("cuda_v2_emu", {"launch": "block4"}),
 ]
+# Narrow rows (four warp groups per block), plus wide FP64 rows: with four row
+# buffers of width 1001 only three warp groups fit in a block (and they need
+# opted-in shared memory), and B = 2 packs two groups per block.
 PROBLEMS = {
     "knapsack B=5 n=12": lambda: make_knapsack(batch=5, n=12, seed=0),
     "top-k B=5 n=12 k=4": lambda: make_topk(batch=5, n=12, seed=1, k=4),
+    "knapsack B=5 n=4 C=1000": lambda: make_large_capacity(batch=5, n=4, capacity=1000, seed=3),
+    "knapsack B=2 n=4 C=700": lambda: make_large_capacity(batch=2, n=4, capacity=700, seed=4),
 }
 
 

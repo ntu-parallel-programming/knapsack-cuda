@@ -33,9 +33,11 @@ if [ -z "${sanitizer}" ] && [ -x "${CUDA_HOME:-/usr/local/cuda}/bin/compute-sani
     sanitizer="${CUDA_HOME:-/usr/local/cuda}/bin/compute-sanitizer"
 fi
 if [ -n "${sanitizer}" ]; then
+    # Without PyTorch's caching allocator every tensor is its own cudaMalloc block,
+    # so memcheck also sees a stray access just past the end of a tensor.
     for tool in memcheck racecheck synccheck; do
         echo "  -> ${tool}"
-        uv run "${sanitizer}" --tool "${tool}" --error-exitcode 1 python scripts/check_kernels_sanitizer.py || status=1
+        PYTORCH_NO_CUDA_MEMORY_CACHING=1 uv run "${sanitizer}" --tool "${tool}" --error-exitcode 1 python scripts/check_kernels_sanitizer.py || status=1
     done
 else
     echo "  skipped: compute-sanitizer not found (it ships with the CUDA Toolkit)"

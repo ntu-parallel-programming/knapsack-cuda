@@ -629,3 +629,33 @@ def test_sanitizer_script_emulated():
     result = subprocess.run([sys.executable, str(script), "--emulate"], capture_output=True, text=True, timeout=900)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "all kernels match" in result.stdout
+
+
+def test_gpu_smoke_sanitizer_disables_the_caching_allocator():
+    """memcheck only sees out-of-bounds accesses outside a cudaMalloc block, so PyTorch must not pool memory."""
+    from pathlib import Path
+
+    script = (Path(__file__).resolve().parents[1] / "scripts" / "gpu_smoke.sh").read_text()
+    lines = [line for line in script.splitlines() if "--tool" in line]
+    assert lines and all("PYTORCH_NO_CUDA_MEMORY_CACHING=1" in line for line in lines)
+
+
+def test_sanitizer_script_reaches_gpu_only_launch_shapes():
+    """The sanitizer must see warp groups with fewer than 4 groups per block and opted-in shared memory."""
+    import importlib.util
+    from pathlib import Path
+
+    from knapsack_cuda.backends._cuda_build import load_emulation
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "check_kernels_sanitizer.py"
+    spec = importlib.util.spec_from_file_location("check_kernels_sanitizer", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    emu = load_emulation()
+    plans = []
+    for make in module.PROBLEMS.values():
+        p = make()
+        plans += [emu.launch_plan(p.theta.shape[0], p.capacity + 1, 8, rows, 32, True, True, 101376) for rows in (2, 4)]
+    assert {plan[1] for plan in plans} >= {3, 4}
+    assert any(plan[2] and plan[3] > 49152 for plan in plans)
+    assert ("cuda_v2", {"launch": "warp32"}) in module.GPU_CONFIGS

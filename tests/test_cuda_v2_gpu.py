@@ -60,13 +60,31 @@ def test_gpu_levels_topk(name, regularizer):
     compare_with_numba_opt(backend_or_skip(name), make_topk(batch=7, n=200, seed=3, k=20), regularizer, 1e-9)
 
 
-@pytest.mark.parametrize("name", LEVELS)
-@pytest.mark.parametrize("width,in_shared", [(3152, True), (3153, False)])
-def test_gpu_fp64_shared_limit_boundary(name, width, in_shared):
-    backend = backend_or_skip(name, "float64")
-    plan = backend._ext.launch_plan(2, width, 8, 4, 1024, False, True, -1)
-    assert plan[2] is in_shared
-    compare_with_numba_opt(backend, make_large_capacity(batch=2, n=30, capacity=width - 1, seed=4), "shannon", 1e-9)
+# Most row buffers any kernel of a level uses (L1: two, the fused backward: four).
+LEVEL_ROWS = {"cuda_v2_rows": 2, "cuda_v2_fused": 4}
+# Widths on both sides of the sm_89 shared-memory limit (101376 bytes per block) for those rows.
+BOUNDARY_CASES = [
+    ("cuda_v2_rows", "float64", 6304, True),
+    ("cuda_v2_rows", "float64", 6305, False),
+    ("cuda_v2_rows", "float32", 12640, True),
+    ("cuda_v2_rows", "float32", 12641, False),
+    ("cuda_v2_fused", "float64", 3152, True),
+    ("cuda_v2_fused", "float64", 3153, False),
+    ("cuda_v2_fused", "float32", 6320, True),
+    ("cuda_v2_fused", "float32", 6321, False),
+]
+
+
+@pytest.mark.parametrize("name,dtype,width,in_shared", BOUNDARY_CASES)
+def test_gpu_shared_limit_boundary(name, dtype, width, in_shared):
+    import torch
+
+    backend = backend_or_skip(name, dtype)
+    if torch.cuda.get_device_capability() == (8, 9):
+        itemsize = 8 if dtype == "float64" else 4
+        assert backend._ext.launch_plan(2, width, itemsize, LEVEL_ROWS[name], 0, False, True)[2] is in_shared
+    p = make_large_capacity(batch=2, n=30, capacity=width - 1, seed=4)
+    compare_with_numba_opt(backend, p, "shannon", tolerance(dtype))
 
 
 @pytest.mark.parametrize("name", LEVELS)
@@ -91,11 +109,30 @@ def test_gpu_long_fp64_launch():
     np.testing.assert_allclose(got, want, rtol=1e-9)
 
 
-@pytest.mark.parametrize("launch", ["warp32", "block64", "block1024"])
-@pytest.mark.parametrize("dtype", ["float32", "float64"])
-def test_gpu_forced_launch_matches_numba_opt(launch, dtype):
+# Launch shapes the tuner uses in suite A and the ablation, chosen so that every
+# packing of warp groups (1 to 4 per block) and opted-in shared memory are reached.
+LAUNCH_CASES = [
+    ("float64", "warp32", 1, 700),  # one warp group per block (B = 1)
+    ("float64", "warp32", 2, 700),  # two groups per block (B = 2)
+    ("float64", "warp32", 3, 1000),  # four FP64 rows of width 1001: three groups fit in a block
+    ("float64", "warp32", 5, 1000),  # three groups per block and a tail block
+    ("float64", "warp32", 5, 687),  # suite A n = 250: four groups in 88 KB of opted-in shared memory
+    ("float32", "warp32", 7, 1000),  # FP32: four groups per block and a tail block
+    ("float64", "block64", 3, 1000),
+    ("float64", "block1024", 2, 2750),
+]
+
+
+def launch_problem(batch: int, capacity: int):
+    if capacity == 687:
+        return make_knapsack(batch=batch, n=250, seed=16)
+    return make_large_capacity(batch=batch, n=40, capacity=capacity, seed=batch)
+
+
+@pytest.mark.parametrize("dtype,launch,batch,capacity", LAUNCH_CASES)
+def test_gpu_forced_launch_matches_numba_opt(dtype, launch, batch, capacity):
     backend = backend_or_skip("cuda_v2", dtype, launch=launch)
-    compare_with_numba_opt(backend, make_knapsack(batch=4, n=60, seed=13), "shannon", tolerance(dtype))
+    compare_with_numba_opt(backend, launch_problem(batch, capacity), "shannon", tolerance(dtype))
     assert backend.describe("vjp").startswith(launch)
 
 

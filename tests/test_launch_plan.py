@@ -60,3 +60,37 @@ def test_emulated_warp_width(emu):
 def test_warp_groups_need_threads_equal_to_warp_width(emu):
     with pytest.raises(RuntimeError, match="warp groups"):
         emu.launch_plan(4, 10, 8, 2, 64, True, True, LIMIT)
+
+
+# ---------------------------------------------------------------------------
+# The GPU tests (tests/test_cuda_v2_gpu.py) must reach every branch of the plan
+# ---------------------------------------------------------------------------
+
+
+def test_gpu_launch_cases_reach_every_warp_packing(emu):
+    from test_cuda_v2_gpu import LAUNCH_CASES
+
+    packings, opted_in = set(), False
+    for dtype, launch, batch, capacity in LAUNCH_CASES:
+        if not launch.startswith("warp"):
+            continue
+        itemsize = 8 if dtype == "float64" else 4
+        for rows in (2, 4):
+            _, groups, in_shared, shared, _ = emu.launch_plan(batch, capacity + 1, itemsize, rows, 32, True, True, LIMIT)
+            packings.add(groups)
+            opted_in |= in_shared and shared > 49152
+    assert packings >= {1, 2, 3, 4}
+    assert opted_in
+
+
+def test_gpu_boundary_cases_are_exact(emu):
+    from test_cuda_v2_gpu import BOUNDARY_CASES, LEVEL_ROWS
+
+    covered = set()
+    for name, dtype, width, in_shared in BOUNDARY_CASES:
+        rows, itemsize = LEVEL_ROWS[name], 8 if dtype == "float64" else 4
+        assert emu.launch_plan(2, width, itemsize, rows, 0, False, True, LIMIT)[2] is in_shared
+        neighbour = width + 1 if in_shared else width - 1
+        assert emu.launch_plan(2, neighbour, itemsize, rows, 0, False, True, LIMIT)[2] is (not in_shared)
+        covered.add((dtype, rows))
+    assert covered == {("float64", 2), ("float64", 4), ("float32", 2), ("float32", 4)}

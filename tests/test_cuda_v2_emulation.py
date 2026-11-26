@@ -275,3 +275,30 @@ def test_fused_empty_shapes(emu):
     assert y.shape == (2, 0)
     out = emu.vjp_v2(q, q.new_empty(0), weights, torch.zeros(2, 0, dtype=torch.float64), GAMMA, 0, True, 2, False, True)
     assert out.shape == (2, 0)
+
+
+# ---------------------------------------------------------------------------
+# The GPU launch cases, emulated: same packing of groups per block and tails
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("case", __import__("test_cuda_v2_gpu").LAUNCH_CASES, ids=str)
+def test_emulated_launch_cases_match_numba_opt(emu, case):
+    from knapsack_cuda.backends import get_backend
+
+    dtype, launch, batch, capacity = case
+    warp = launch.startswith("warp")
+    backend = get_backend("cuda_v2_emu", dtype=dtype, launch="warp2" if warp else "block4")
+    p = make_large_capacity(batch=batch, n=5, capacity=capacity, seed=batch)
+    ref = get_backend("numba_opt", dtype="float64")
+    ref_state = ref.layer(ref.value(ref.prepare(p), "shannon", GAMMA))
+    z = np.random.default_rng(5).standard_normal(p.theta.shape)
+    state = backend.layer(backend.value(backend.prepare(p), "shannon", GAMMA))
+    vjp = backend.to_numpy(backend.vjp(state, backend.to_device(z)))
+    rel = 1e-9 if dtype == "float64" else 5e-3
+    for got, want in ((backend.to_numpy(state.y), ref_state.y), (vjp, ref.vjp(ref_state, z))):
+        np.testing.assert_allclose(got, want, rtol=0, atol=rel * max(1.0, float(np.abs(want).max())))
+    if warp:
+        itemsize = 8 if dtype == "float64" else 4
+        groups = emu.launch_plan(batch, capacity + 1, itemsize, 4, 32, True, True, 101376)[1]
+        assert f"groups={groups} " in backend.describe("vjp")
