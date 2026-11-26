@@ -9,7 +9,12 @@ import sys
 from pathlib import Path
 
 from knapsack_cuda.backends import BACKEND_NAMES, BASELINE_BACKENDS, CUDA_BACKENDS, GPU_BACKENDS
-from knapsack_cuda.bench.runner import STATUSES, run
+from knapsack_cuda.bench.runner import STATUSES, CudaContextLost, run
+
+# Exit code of a run whose CUDA context was lost (EX_TEMPFAIL): the parent
+# relaunches that backend group with --resume.
+EXIT_CONTEXT_LOST = 75
+MAX_RELAUNCHES = 30
 from knapsack_cuda.bench.suites import SUITES
 
 
@@ -68,6 +73,13 @@ def _run_isolated(argv: list[str]) -> int:
     for group in (BASELINE_BACKENDS, CUDA_BACKENDS):
         cmd = [sys.executable, "-m", "knapsack_cuda.bench.cli", *argv, "--backends", ",".join(group), "--single-process"]
         code = subprocess.run(cmd).returncode
+        relaunches = 0
+        # The failing row was written before the child exited, so a resumed
+        # child continues after it. Bounded in case every case keeps faulting.
+        while code == EXIT_CONTEXT_LOST and relaunches < MAX_RELAUNCHES:
+            relaunches += 1
+            print(f"CUDA context lost in {','.join(group)}: resuming in a new process ({relaunches}/{MAX_RELAUNCHES})")
+            code = subprocess.run([*cmd, "--resume"]).returncode
         if code and not first_failure:
             first_failure = code
     return first_failure
@@ -95,6 +107,15 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if backends is None and not args.single_process:
         return _run_isolated(argv)
+    try:
+        _run_suites(args, suites, backends, retry)
+    except CudaContextLost as exc:
+        print(f"error: the CUDA context was lost ({exc}); resume in a new process with --resume", file=sys.stderr)
+        return EXIT_CONTEXT_LOST
+    return 0
+
+
+def _run_suites(args, suites, backends, retry) -> None:
     run(
         suites,
         out_root=Path(args.out),
@@ -108,7 +129,6 @@ def main(argv: list[str] | None = None) -> int:
         retry=retry,
         cli_args=vars(args),
     )
-    return 0
 
 
 if __name__ == "__main__":

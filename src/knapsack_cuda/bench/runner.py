@@ -198,12 +198,37 @@ def _is_oom(exc: BaseException) -> bool:
         return False
 
 
+class CudaContextLost(RuntimeError):
+    """A device fault (e.g. an illegal memory access) left the CUDA context unusable."""
+
+
 def _release_device_memory(device: str) -> None:
     gc.collect()
     if device == "cuda":
         import torch
 
         torch.cuda.empty_cache()
+
+
+def _safe_release(device: str) -> None:
+    """Release memory without letting a broken CUDA context hide the current row."""
+    try:
+        _release_device_memory(device)
+    except Exception:  # noqa: BLE001 - reported through _device_alive / the next row
+        pass
+
+
+def _device_alive(device: str) -> bool:
+    """False once a sticky CUDA error has broken the context of this process."""
+    if device != "cuda":
+        return True
+    try:
+        import torch
+
+        torch.cuda.synchronize()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _group_key(case: Case):
@@ -349,15 +374,18 @@ def _run_group(group, emit, backends, skipper, reference, run_id, max_call_s, me
                     # Outside the except block, so the traceback no longer pins the failed frames.
                     fn = None
                     outputs.clear()
-                    _release_device_memory(variant.device)
                     row.update(status=failure[0], error=_one_line(failure[1]))
+                    if failure[0] == "error" and not _device_alive(variant.device):
+                        emit(row)  # keep the failing row, then stop: every later CUDA call would fail
+                        raise CudaContextLost(row["error"])
+                    _safe_release(variant.device)
             fn = None
             status_by_op.setdefault(op, row["status"])
             emit(row)
     finally:
         outputs.clear()
         del inputs, z
-        _release_device_memory(variant.device)
+        _safe_release(variant.device)
 
 
 def _ensure_upstream(op, backend, inputs, case, outputs) -> None:
