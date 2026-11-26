@@ -12,7 +12,7 @@ from knapsack_cuda.backends.base import (
     Inputs,
 )
 
-BACKEND_NAMES = ("numba_ref",)
+BACKEND_NAMES = ("numba_ref", "numba_opt")
 
 
 def get_backend(
@@ -21,12 +21,20 @@ def get_backend(
     device: str = "cpu",
     dtype: str = "float64",
     threads: int | None = None,
+    **options,
 ) -> Backend:
-    """Instantiate a backend, raising ``BackendUnavailable`` with a reason."""
+    """Instantiate a backend, raising ``BackendUnavailable`` with a reason.
+
+    ``options`` are backend-specific (e.g. ``parallel`` for ``numba_opt``).
+    """
     if name == "numba_ref":
         from knapsack_cuda.backends.numba_ref import NumbaRefBackend
 
-        return NumbaRefBackend(device=device, dtype=dtype, threads=threads)
+        return NumbaRefBackend(device=device, dtype=dtype, threads=threads, **options)
+    if name == "numba_opt":
+        from knapsack_cuda.backends.numba_opt import NumbaOptBackend
+
+        return NumbaOptBackend(device=device, dtype=dtype, threads=threads, **options)
     raise BackendUnavailable(f"unknown backend {name!r}; choose from {BACKEND_NAMES}")
 
 

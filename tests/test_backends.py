@@ -7,7 +7,7 @@ import functools
 import numpy as np
 import pytest
 
-from bruteforce import check_operator_invariants, check_samples_feasible
+from bruteforce import check_operator_invariants, check_samples_feasible, reference_sample
 from knapsack_cuda.backends import BackendUnavailable, get_backend
 from knapsack_cuda.problems import Problem, make_knapsack, make_large_capacity, make_topk
 from knapsack_cuda.reference import diff_knapsack as dk
@@ -19,6 +19,10 @@ GAMMA = 5.0
 VARIANTS = [
     ("numba_ref", "cpu", "float64", 1),
     ("numba_ref", "cpu", "float64", None),
+    ("numba_opt", "cpu", "float64", 1),
+    ("numba_opt", "cpu", "float64", None),
+    ("numba_opt", "cpu", "float32", 1),
+    ("numba_opt", "cpu", "float32", None),
 ]
 
 
@@ -125,3 +129,70 @@ def test_numba_rejects_too_many_threads():
 
     with pytest.raises(BackendUnavailable, match="threads"):
         get_backend("numba_ref", threads=numba.config.NUMBA_NUM_THREADS + 1)
+
+
+@pytest.mark.parametrize("variant", VARIANTS, ids=variant_id)
+@pytest.mark.parametrize("constraint", ["knapsack", "topk"])
+@pytest.mark.parametrize("regularizer", REGULARIZERS)
+def test_extreme_ratio_finite(variant, constraint, regularizer):
+    """Large theta/gamma must not overflow (notably Shannon in float32)."""
+    backend = make_backend(variant)
+    rng = np.random.default_rng(5)
+    theta = rng.uniform(0.0, 50.0, size=(2, 30))
+    if constraint == "knapsack":
+        weights = rng.integers(3, 9, size=(2, 30)).astype(np.int64)
+        capacity = 82
+    else:
+        weights = np.ones((2, 30), dtype=np.int64)
+        capacity = 3
+    p = Problem(theta, weights, capacity, constraint, seed=0)
+    state = backend.layer(backend.value(backend.prepare(p), regularizer, 0.05))
+    z = backend.to_device(rng.standard_normal(theta.shape))
+    vjp = backend.to_numpy(backend.vjp(state, z))
+    assert np.all(np.isfinite(backend.to_numpy(state.v_final)))
+    assert np.all(np.isfinite(vjp))
+    check_operator_invariants(backend.to_numpy(state.y), weights, capacity, constraint, atol=1e-4)
+
+
+@pytest.mark.parametrize("problem_key", list(PROBLEMS))
+@pytest.mark.parametrize("regularizer", REGULARIZERS)
+@pytest.mark.parametrize("batch", [1, 8])
+def test_numba_opt_parallel_paths_agree(problem_key, regularizer, batch):
+    base = PROBLEMS[problem_key]()
+    p = Problem(
+        np.repeat(base.theta[:1], batch, axis=0) + np.arange(batch)[:, None] * 0.1,
+        np.repeat(base.weights[:1], batch, axis=0),
+        base.capacity,
+        base.constraint,
+        seed=0,
+    )
+    z = np.random.default_rng(4).standard_normal(p.theta.shape)
+    constraint = "top_k" if p.constraint == "topk" else "knapsack"
+    ref_v, v_table, q_table = dk.dp_value(p.theta, p.capacity, GAMMA, p.weights, constraint, regularizer)
+    ref_y, e_table = dk.dp_layer(v_table, q_table, p.weights)
+    ref_vjp = dk.dp_vjp(z, v_table, q_table, e_table, GAMMA, p.weights, regularizer)
+    for parallel in ("batch", "capacity"):
+        backend = get_backend("numba_opt", dtype="float64", threads=None, parallel=parallel)
+        state = backend.layer(backend.value(backend.prepare(p), regularizer, GAMMA))
+        np.testing.assert_allclose(state.v_final, ref_v, rtol=1e-12)
+        np.testing.assert_allclose(state.y, ref_y, rtol=1e-12, atol=1e-14)
+        np.testing.assert_allclose(backend.vjp(state, z), ref_vjp, rtol=1e-12, atol=1e-14)
+        np.testing.assert_array_equal(state.Q, q_table)
+
+
+def test_numba_opt_sample_matches_python_reference():
+    from knapsack_cuda.backends.numba_opt import sample_with_noise
+
+    p = make_knapsack(batch=3, n=12, seed=9)
+    backend = get_backend("numba_opt", dtype="float64")
+    state = backend.layer(backend.value(backend.prepare(p), "tsallis", 1.0))
+    noise = np.random.default_rng(10).random((3, 50, 12))
+    np.testing.assert_array_equal(
+        sample_with_noise(state.Q, state.inputs.weights, noise),
+        reference_sample(state.Q, p.weights, noise),
+    )
+
+
+def test_numba_opt_rejects_unknown_parallel_mode():
+    with pytest.raises(BackendUnavailable, match="parallel"):
+        get_backend("numba_opt", parallel="diagonal")

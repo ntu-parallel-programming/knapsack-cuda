@@ -61,3 +61,19 @@ def check_samples_feasible(samples: np.ndarray, weights: np.ndarray, capacity: i
         assert np.all(totals <= capacity)
     else:
         assert np.all(samples.sum(axis=-1) == capacity)
+
+
+def reference_sample(q_table: np.ndarray, weights: np.ndarray, noise: np.ndarray) -> np.ndarray:
+    """Pure-Python Algorithm 3 driven by explicit uniforms ``noise`` (B, S, n)."""
+    batch, num_samples, n = noise.shape
+    capacity = q_table.shape[2] - 1
+    out = np.zeros((batch, num_samples, n))
+    for b in range(batch):
+        for s in range(num_samples):
+            c = capacity
+            for i in range(n, 0, -1):
+                w = weights[b, i - 1]
+                if c >= w and noise[b, s, i - 1] < q_table[b, i, c]:
+                    out[b, s, i - 1] = 1.0
+                    c -= w
+    return out
