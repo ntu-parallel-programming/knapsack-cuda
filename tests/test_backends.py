@@ -220,3 +220,44 @@ def test_torch_naive_rejects_thread_count():
     pytest.importorskip("torch")
     with pytest.raises(BackendUnavailable, match="thread"):
         get_backend("torch_naive", threads=2)
+
+
+def test_numba_opt_auto_mode_picks_the_faster_kernel(monkeypatch):
+    """For B < threads, "auto" times both strategies once and keeps the faster."""
+    import time
+
+    import numba
+
+    from knapsack_cuda.backends import numba_opt
+
+    if numba.config.NUMBA_NUM_THREADS < 2:
+        pytest.skip("needs at least 2 Numba threads")
+    slow_batch = numba_opt._value_batch
+
+    def delayed(*args):
+        time.sleep(0.05)
+        return slow_batch(*args)
+
+    monkeypatch.setattr(numba_opt, "_value_batch", delayed)
+    p = make_knapsack(batch=1, n=12, seed=0)
+    backend = get_backend("numba_opt", dtype="float64", threads=None)
+    state = backend.value(backend.prepare(p), "shannon", GAMMA)
+    assert backend.describe("value") == "parallel=capacity"
+    ref_values, *_ = dk.dp_value(p.theta, p.capacity, GAMMA, p.weights, "knapsack", "shannon")
+    np.testing.assert_allclose(state.v_final, ref_values, rtol=1e-12)
+    # The decision is cached per (op, shape): later calls do not time both kernels again.
+    start = time.perf_counter()
+    backend.value(backend.prepare(p), "shannon", GAMMA)
+    assert time.perf_counter() - start < 0.04
+
+
+def test_numba_opt_large_batch_uses_batch_parallelism():
+    p = make_knapsack(batch=64, n=12, seed=0)
+    backend = get_backend("numba_opt", dtype="float64", threads=1)
+    backend.value(backend.prepare(p), "shannon", GAMMA)
+    assert backend.describe("value") == "parallel=batch"
+
+
+def test_backend_describe_defaults_to_empty():
+    backend = get_backend("numba_ref", threads=1)
+    assert backend.describe("value") == ""

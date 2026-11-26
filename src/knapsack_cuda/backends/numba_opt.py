@@ -11,12 +11,17 @@ semantics, but
 * supports float32 and float64 storage (the dtype of ``theta``),
 * parallelises over the batch, or over capacities within each DP row when the
   batch is too small to occupy the threads (official code nests ``prange``,
-  which Numba serialises, so it is batch-parallel only),
+  which Numba serialises, so it is batch-parallel only). In ``"auto"`` mode a
+  batch smaller than the thread count triggers a one-off measurement of both
+  strategies per (op, shape), and the faster one is kept,
 * writes every table cell explicitly, so tables are allocated with
   ``np.empty`` and first-touched by the worker threads.
 """
 
 from __future__ import annotations
+
+import time
+from typing import Callable, TypeVar
 
 import numpy as np
 from numba import njit, prange
@@ -36,9 +41,7 @@ SHANNON, GINI, TSALLIS = 0, 1, 2
 CONSTRAINT_CODES = {"knapsack": KNAPSACK, "topk": TOPK}
 REGULARIZER_CODES = {"shannon": SHANNON, "gini": GINI, "tsallis": TSALLIS}
 PARALLEL_MODES = ("auto", "batch", "capacity")
-# "auto" parallelises over capacities only when rows are wide enough to
-# amortise one parallel region per DP row.
-CAPACITY_PARALLEL_MIN_WIDTH = 4096
+T = TypeVar("T")
 
 NEG_INF = -np.inf
 
@@ -345,6 +348,8 @@ class NumbaOptBackend(Backend):
         self._threads = resolve_threads(threads)
         self._np_dtype = np.dtype(dtype)
         self.parallel = parallel
+        self._decisions: dict[tuple[str, int, int], str] = {}
+        self._last: dict[str, str] = {}
 
     def to_device(self, a: np.ndarray) -> np.ndarray:
         return np.ascontiguousarray(a, dtype=self._np_dtype)
@@ -355,12 +360,48 @@ class NumbaOptBackend(Backend):
     def to_numpy(self, a) -> np.ndarray:
         return np.asarray(a)
 
-    def _mode(self, batch: int, width: int) -> str:
+    def describe(self, op: str) -> str:
+        if op == "step":
+            modes = [self._last.get(o) for o in ("value", "layer", "vjp")]
+            if None in modes:
+                return ""
+            if len(set(modes)) == 1:
+                return f"parallel={modes[0]}"
+            return "parallel=" + ",".join(f"{o}:{m}" for o, m in zip(("value", "layer", "vjp"), modes))
+        mode = self._last.get(op)
+        return f"parallel={mode}" if mode else ""
+
+    def _run(self, op: str, batch: int, width: int, run: Callable[[str], T]) -> T:
+        """Run ``op`` with the configured, or the measured-faster, parallel strategy."""
         if self.parallel != "auto":
-            return self.parallel
-        if batch >= self._threads or width < CAPACITY_PARALLEL_MIN_WIDTH:
-            return "batch"
-        return "capacity"
+            mode = self.parallel
+        elif batch >= self._threads:
+            mode = "batch"
+        else:
+            mode = self._decisions.get((op, batch, width))
+            if mode is None:
+                mode, result = self._tune(run)
+                self._decisions[(op, batch, width)] = mode
+                self._last[op] = mode
+                return result
+        self._last[op] = mode
+        return run(mode)
+
+    @staticmethod
+    def _tune(run: Callable[[str], T]) -> tuple[str, T]:
+        """Time both strategies (best of up to 3 short runs) and keep the faster."""
+        best: dict[str, float] = {}
+        result = None
+        for mode in ("batch", "capacity"):
+            best[mode] = float("inf")
+            for _ in range(3):
+                result = None  # free the previous outputs before allocating new ones
+                start = time.perf_counter()
+                result = run(mode)
+                best[mode] = min(best[mode], time.perf_counter() - start)
+                if best[mode] > 0.005:
+                    break
+        return min(best, key=best.get), result
 
     def _empty(self, batch: int, n: int, capacity: int) -> np.ndarray:
         return np.empty((batch, n + 1, capacity + 1), dtype=self._np_dtype)
@@ -368,56 +409,72 @@ class NumbaOptBackend(Backend):
     def value(self, inputs: Inputs, regularizer: str, gamma: float) -> DPState:
         validate(inputs.constraint, regularizer)
         batch, n = inputs.theta.shape
-        V = self._empty(batch, n, inputs.capacity)
-        Q = self._empty(batch, n, inputs.capacity)
         g = self._np_dtype.type(gamma)
-        kernel = _value_batch if self._mode(batch, inputs.capacity + 1) == "batch" else _value_capacity
-        with numba_threads(self._threads):
-            kernel(
-                inputs.theta,
-                inputs.weights,
-                g,
-                CONSTRAINT_CODES[inputs.constraint],
-                REGULARIZER_CODES[regularizer],
-                V,
-                Q,
-            )
+
+        def run(mode: str):
+            V = self._empty(batch, n, inputs.capacity)
+            Q = self._empty(batch, n, inputs.capacity)
+            kernel = _value_batch if mode == "batch" else _value_capacity
+            with numba_threads(self._threads):
+                kernel(
+                    inputs.theta,
+                    inputs.weights,
+                    g,
+                    CONSTRAINT_CODES[inputs.constraint],
+                    REGULARIZER_CODES[regularizer],
+                    V,
+                    Q,
+                )
+            return V, Q
+
+        V, Q = self._run("value", batch, inputs.capacity + 1, run)
         return DPState(V[:, n, inputs.capacity].copy(), V, Q, inputs, regularizer, float(gamma))
 
     def layer(self, state: DPState) -> DPState:
         batch, n_plus_1, width = state.Q.shape
-        E = np.empty_like(state.Q)
-        y = np.empty((batch, n_plus_1 - 1), dtype=self._np_dtype)
-        kernel = _layer_batch if self._mode(batch, width) == "batch" else _layer_capacity
-        with numba_threads(self._threads):
-            kernel(state.Q, state.inputs.weights, E, y)
+
+        def run(mode: str):
+            E = np.empty_like(state.Q)
+            y = np.empty((batch, n_plus_1 - 1), dtype=self._np_dtype)
+            kernel = _layer_batch if mode == "batch" else _layer_capacity
+            with numba_threads(self._threads):
+                kernel(state.Q, state.inputs.weights, E, y)
+            return y, E
+
+        y, E = self._run("layer", batch, width, run)
         return state.with_layer(y, E)
 
     def sample(self, state: DPState, num_samples: int, seed: int) -> np.ndarray:
         batch, n = state.inputs.theta.shape
         noise = np.random.default_rng(seed).random((batch, int(num_samples), n), dtype=self._np_dtype)
+        self._last["sample"] = "samples"
         with numba_threads(self._threads):
             return sample_with_noise(state.Q, state.inputs.weights, noise)
 
     def vjp(self, state: DPState, z: np.ndarray) -> np.ndarray:
         batch, n_plus_1, width = state.Q.shape
-        Vd = np.empty_like(state.Q)
-        Ed = np.empty_like(state.Q)
-        out = np.empty((batch, n_plus_1 - 1), dtype=self._np_dtype)
-        kernel = _vjp_batch if self._mode(batch, width) == "batch" else _vjp_capacity
-        with numba_threads(self._threads):
-            kernel(
-                np.ascontiguousarray(z, dtype=self._np_dtype),
-                state.inputs.weights,
-                state.Q,
-                state.E,
-                self._np_dtype.type(state.gamma),
-                REGULARIZER_CODES[state.regularizer],
-                Vd,
-                Ed,
-                out,
-            )
-        return out
+        z = np.ascontiguousarray(z, dtype=self._np_dtype)
+
+        def run(mode: str):
+            Vd = np.empty_like(state.Q)
+            Ed = np.empty_like(state.Q)
+            out = np.empty((batch, n_plus_1 - 1), dtype=self._np_dtype)
+            kernel = _vjp_batch if mode == "batch" else _vjp_capacity
+            with numba_threads(self._threads):
+                kernel(
+                    z,
+                    state.inputs.weights,
+                    state.Q,
+                    state.E,
+                    self._np_dtype.type(state.gamma),
+                    REGULARIZER_CODES[state.regularizer],
+                    Vd,
+                    Ed,
+                    out,
+                )
+            return out
+
+        return self._run("vjp", batch, width, run)
 
 
 __all__ = ["NumbaOptBackend", "sample_with_noise"]
