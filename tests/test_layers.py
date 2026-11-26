@@ -61,3 +61,23 @@ def test_default_backend_selection():
     theta, weights, capacity = small_problem()
     y = knapsack_layer(theta, weights, capacity, gamma=5.0)
     assert y.shape == theta.shape and not y.requires_grad
+
+
+def test_negative_weights_are_rejected():
+    theta, weights, capacity = small_problem()
+    weights[0, 0] = -1
+    with pytest.raises(ValueError, match="non-negative"):
+        knapsack_layer(theta, weights, capacity)
+
+
+@pytest.mark.cuda
+def test_knapsack_layer_gradcheck_on_cuda():
+    if not torch.cuda.is_available():
+        pytest.skip("no GPU")
+    theta, weights, capacity = small_problem()
+    theta = theta.cuda().requires_grad_(True)
+
+    def fn(t):
+        return knapsack_layer(t, weights.cuda(), capacity, gamma=5.0, regularizer="tsallis")
+
+    assert torch.autograd.gradcheck(fn, (theta,), eps=1e-6, atol=1e-5)

@@ -65,6 +65,9 @@ def knapsack_layer(
 
     ``theta`` is (B, n); ``weights`` (B, n) integers. Gradients flow to ``theta``.
     """
+    weights = torch.as_tensor(weights, dtype=torch.int64)
+    if weights.numel() and int(weights.min()) < 0:
+        raise ValueError("weights must be non-negative integers")
     if backend is None:
         dtype = "float32" if theta.dtype == torch.float32 else "float64"
         if theta.is_cuda:
