@@ -11,7 +11,6 @@
 
 #include <cmath>
 #include <cstdint>
-#include <limits>
 
 #if defined(__CUDACC__)
 #define KC_HD __host__ __device__ __forceinline__
@@ -30,9 +29,10 @@
 
 namespace kc {
 
+// INFINITY (not std::numeric_limits) so the same code is valid in device functions.
 template <class T>
 KC_HD T neg_inf() {
-  return -std::numeric_limits<T>::infinity();
+  return -static_cast<T>(INFINITY);
 }
 
 KC_HD float kexp(float x) { return expf(x); }

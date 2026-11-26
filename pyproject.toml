@@ -66,4 +66,5 @@ explicit = true
 testpaths = ["tests"]
 markers = [
     "cuda: requires a CUDA-capable GPU (skipped otherwise)",
+    "nvcc: compiles the CUDA sources with nvcc (skipped without nvcc)",
 ]

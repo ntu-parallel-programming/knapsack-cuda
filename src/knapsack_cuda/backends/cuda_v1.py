@@ -67,6 +67,23 @@ class _ExtensionBackend(TorchNaiveBackend):
         )
 
 
+class CudaV1Backend(_ExtensionBackend):
+    """cuda_v1 on the GPU. ``threads_per_block`` overrides the launch rule (0 = automatic)."""
+
+    name = "cuda_v1"
+
+    def __init__(
+        self, device: str = "cuda", dtype: str = "float64", threads: int | None = None, threads_per_block: int = 0
+    ) -> None:
+        if threads is not None:
+            raise BackendUnavailable("cuda_v1 does not take a thread count")
+        if device != "cuda":
+            raise BackendUnavailable("cuda_v1 runs on CUDA devices only")
+        from knapsack_cuda.backends._cuda_build import load_cuda
+
+        super().__init__("cuda", dtype, None, load_cuda(), threads_per_block)
+
+
 class EmulatedCudaV1Backend(_ExtensionBackend):
     """The cuda_v1 kernel bodies run on the CPU; ``threads`` = emulated threads per block."""
 
