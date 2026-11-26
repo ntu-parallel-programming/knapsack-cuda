@@ -503,7 +503,7 @@ def test_cuda_group_relaunches_after_context_loss(tmp_path, monkeypatch):
     assert cli.main(["--suite", "quick", "--device", "cpu", "--out", str(tmp_path)]) == 0
     assert len(calls) == 4
     assert "--resume" not in calls[1] and all("--resume" in c for c in calls[2:])
-    assert all("cuda_v1" in c for c in calls[1:])
+    assert all("cuda_v1,cuda_v2_rows,cuda_v2_fused,cuda_v2" in c for c in calls[1:])
 
 
 def test_context_loss_exit_code(tmp_path, monkeypatch):
