@@ -13,6 +13,7 @@ single-threaded CPU runs.
 from __future__ import annotations
 
 import logging
+import zlib
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -23,11 +24,13 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
 from knapsack_cuda.analysis.load import headline_baseline, ok_rows, speedup
+from knapsack_cuda.backends import BACKEND_NAMES
 
 # Categorical slots of the validated reference palette (light surface).
 PALETTE = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
 BACKEND_ORDER = ["numba_opt", "torch_naive", "numba_ref"]
-_backend_slots: dict[str, int] = {name: i for i, name in enumerate(BACKEND_ORDER)}
+# Fixed slot order: the baselines first, then every other registered backend.
+_KNOWN_BACKENDS = BACKEND_ORDER + [b for b in BACKEND_NAMES if b not in BACKEND_ORDER]
 REGULARIZER_COLORS = {"gini": PALETTE[5], "tsallis": PALETTE[6]}
 OP_NAMES = {"value": "Value", "layer": "Layer", "sample": "Sampling", "vjp": "VJP", "step": "Step"}
 CONSTRAINT_NAMES = {"knapsack": "Knapsack", "topk": "Top-k"}
@@ -85,11 +88,17 @@ apply_style()
 # ----------------------------------------------------------------------------
 
 
+def _backend_slot(backend: str) -> int:
+    """Registered backends keep their registry order; unregistered ones hash to a remaining slot."""
+    if backend in _KNOWN_BACKENDS:
+        return _KNOWN_BACKENDS.index(backend)
+    free = max(1, len(PALETTE) - len(_KNOWN_BACKENDS))
+    return len(_KNOWN_BACKENDS) + zlib.crc32(backend.encode()) % free
+
+
 def backend_color(backend: str) -> str:
-    """Fixed colour per backend. New backends take the next free slot."""
-    if backend not in _backend_slots:
-        _backend_slots[backend] = len(_backend_slots)
-    return PALETTE[_backend_slots[backend] % len(PALETTE)]
+    """Fixed colour per backend, independent of drawing order."""
+    return PALETTE[_backend_slot(backend) % len(PALETTE)]
 
 
 def _parse(variant: str) -> tuple[str, str, str, int | None]:
@@ -119,8 +128,7 @@ def line_style(variant: str) -> dict:
 def _variant_order(variants) -> list[str]:
     def key(v):
         backend, device, dtype, threads = _parse(v)
-        slot = _backend_slots.get(backend, len(_backend_slots))
-        return (slot, device, dtype != "float64", -(threads or 10**6))
+        return (_backend_slot(backend), device, dtype != "float64", -(threads or 10**6))
 
     return sorted(set(variants), key=key)
 
@@ -464,13 +472,15 @@ def fig_capacity_scaling(df, tag, env=None, *, suite="b", op="step", regularizer
         ax.set_ylabel(f"{OP_NAMES[op]} time (ms)")
         ax.set_title(f"n = {n}, B = {batch}")
     ax_m = axes[0, -1]
-    greys = ["#9c9c9c", "#5c5c5c", "#1f1f1f"]
-    for k, n in enumerate(items):
-        for dtype, style in (("float64", "-"), ("float32", "--")):
-            rows = all_rows[(all_rows["n"] == n) & (all_rows["dtype"] == dtype)].drop_duplicates("capacity").sort_values("capacity")
-            if not rows.empty and rows["est_table_bytes"].notna().any():
-                ax_m.plot(rows["capacity"], rows["est_table_bytes"] / 2**30, color=greys[k % len(greys)], linestyle=style,
-                          marker=None, label=f"n = {n}, {'FP32' if dtype == 'float32' else 'FP64'}")  # fmt: skip
+    # Estimates are backend-specific: one line per backend and precision, at the largest n.
+    n_max = items[-1]
+    largest = all_rows[all_rows["n"] == n_max]
+    for (backend, dtype), rows in largest.groupby(["backend", "dtype"], sort=False):
+        rows = rows.drop_duplicates("capacity").sort_values("capacity")
+        if rows["est_table_bytes"].notna().any():
+            precision = "FP32" if dtype == "float32" else "FP64"
+            ax_m.plot(rows["capacity"], rows["est_table_bytes"] / 2**30, color=backend_color(backend),
+                      linestyle="--" if dtype == "float32" else "-", marker=None, label=f"{backend} {precision}")  # fmt: skip
     env = env or {}
     ax_m.set_xscale("log")
     ax_m.set_yscale("log")
@@ -484,8 +494,8 @@ def fig_capacity_scaling(df, tag, env=None, *, suite="b", op="step", regularizer
             ax_m.axhline(value, color=TEXT, linewidth=0.9, linestyle=":")
             ax_m.text(ax_m.get_xlim()[1], value, f"{label} ", ha="right", va="top" if below else "bottom", fontsize=7, color=TEXT)
     ax_m.set_xlabel("Capacity C")
-    ax_m.set_ylabel("Estimated DP table size (GiB)")
-    ax_m.set_title(f"DP table memory ({OP_NAMES[op]})")
+    ax_m.set_ylabel("Estimated peak memory (GiB)")
+    ax_m.set_title(f"Estimated memory ({OP_NAMES[op]}, n = {n_max})")
     if ax_m.lines:
         ax_m.legend(fontsize=7)
     _figure_legend(fig, variants, extra=[failed_handle] if any_failed else None)
@@ -527,11 +537,12 @@ def fig_cpu_scaling(df, tag, env=None, *, suite="cpu_scaling", op="step"):
     ax_s.plot(threads, threads, color=MUTED, linestyle=":", linewidth=1.0, label="Ideal")
     ax_w.axhline(1.0, color=MUTED, linestyle=":", linewidth=1.0, label="Ideal")
     ticks = sorted(int(t) for t in sub["threads"].dropna().unique())
+    p_cores = env.get("cpu_p_cores")
     for ax in (ax_s, ax_w):
         ax.set_xticks(ticks)
-        if max_threads > 8:
-            ax.axvline(8, color=MUTED, linestyle="--", linewidth=0.8)
-            ax.text(8, ax.get_ylim()[1], " P-core count", va="top", fontsize=7, color=MUTED)
+        if p_cores and int(p_cores) < max_threads:
+            ax.axvline(int(p_cores), color=MUTED, linestyle="--", linewidth=0.8)
+            ax.text(int(p_cores), ax.get_ylim()[1], " P-core count", va="top", fontsize=7, color=MUTED)
         ax.set_xlabel("Threads")
         ax.legend(fontsize=7)
     ax_s.set_ylabel("Speedup over 1 thread")

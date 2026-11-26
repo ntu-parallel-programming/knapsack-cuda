@@ -162,3 +162,40 @@ def test_heatmap_against_single_thread_baseline(loaded):
     fig = plots.fig_speedup_heatmap(df, "mini", env=envs["mini"], baseline="numba_ref/cpu/float64/1T")
     assert isinstance(fig, Figure)
     plots.plt.close(fig)
+
+
+def test_memory_panel_draws_each_backend(loaded):
+    df, envs = loaded
+    rows = df[(df["suite"] == "b") & (df["op"] == "step") & (df["regularizer"] == "shannon")].copy()
+    fake = rows[rows["backend"] == "numba_opt"].copy()
+    fake["backend"], fake["device"] = "fake_gpu", "cuda"
+    fake["variant"] = "fake_gpu/cuda/" + fake["dtype"]
+    fake["threads"] = pd.NA
+    fake["est_table_bytes"] = fake["est_table_bytes"] * 1.3
+    frame = pd.concat([rows, fake], ignore_index=True)
+    fig = plots.fig_capacity_scaling(frame, "mini", env=envs["mini"])
+    ys = {round(float(line.get_ydata()[0]), 9) for line in fig.axes[-1].lines if len(line.get_ydata()) > 1}
+    numba_y = float(rows["est_table_bytes"].min()) / 2**30
+    assert any(abs(y - numba_y) < 1e-9 for y in ys) and any(abs(y - 1.3 * numba_y) < 1e-9 for y in ys)
+    plots.plt.close(fig)
+
+
+def test_p_core_line_only_with_known_p_cores(loaded):
+    df, envs = loaded
+    fake = df[df["suite"] == "cpu_scaling"].copy()
+    fig = plots.fig_cpu_scaling(fake, "mini", env={"numba_num_threads": 16})
+    assert not any("P-core" in t.get_text() for ax in fig.axes for t in ax.texts)
+    plots.plt.close(fig)
+    fig = plots.fig_cpu_scaling(fake, "mini", env={"numba_num_threads": 20, "cpu_p_cores": 8})
+    assert any("P-core" in t.get_text() for ax in fig.axes for t in ax.texts)
+    plots.plt.close(fig)
+
+
+def test_backend_colours_do_not_depend_on_call_order():
+    import importlib
+
+    first = {name: plots.backend_color(name) for name in ("zz_new_b", "zz_new_a")}
+    importlib.reload(plots)
+    second = {name: plots.backend_color(name) for name in ("zz_new_a", "zz_new_b")}
+    assert first == second
+    assert plots.backend_color("numba_opt") == plots.PALETTE[0]
