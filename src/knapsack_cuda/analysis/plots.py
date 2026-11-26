@@ -152,10 +152,11 @@ def _closest(available, target: int) -> int | None:
     return min(available, key=lambda a: (abs(np.log(a) - np.log(target)), -a))
 
 
-def _figure_legend(fig, variants, loc="upper center", extra=None) -> None:
+def _figure_legend(fig, variants, extra=None) -> None:
+    """Shared legend above the panels (figure must use the constrained layout)."""
     handles = [Line2D([], [], label=pretty_label(v), **line_style(v)) for v in variants]
     handles += extra or []
-    fig.legend(handles=handles, loc=loc, ncols=min(4, len(handles)), bbox_to_anchor=(0.5, 1.0))
+    fig.legend(handles=handles, loc="outside upper center", ncols=min(4, len(handles)))
 
 
 def _side_legend(ax, variants) -> None:
@@ -182,11 +183,6 @@ def _fmt_speedup(value: float) -> str:
     return f"{value:.2f}"
 
 
-def _top_margin(fig, n_legend: int) -> None:
-    rows = int(np.ceil(n_legend / 4))
-    fig.subplots_adjust(top=1 - 0.06 * rows - 0.03)
-
-
 # ----------------------------------------------------------------------------
 # Suite A figures
 # ----------------------------------------------------------------------------
@@ -201,7 +197,7 @@ def fig_step_vs_n(df, tag, env=None, *, suite="a", op="step", constraint="knapsa
     regs = [r for r in ("shannon", "gini", "tsallis") if r in set(sub["regularizer"])]
     fig, axes = plt.subplots(
         len(batches), len(regs), figsize=(2.4 * len(regs) + 0.6, 2.0 * len(batches) + 0.8),
-        sharex=True, sharey=True, squeeze=False,
+        sharex=True, sharey=True, squeeze=False, layout="constrained",
     )  # fmt: skip
     variants = _variant_order(sub["variant"])
     for r, batch in enumerate(batches):
@@ -220,8 +216,6 @@ def fig_step_vs_n(df, tag, env=None, *, suite="a", op="step", constraint="knapsa
             if c == 0:
                 ax.set_ylabel(f"{OP_NAMES[op]} time (ms)")
     _figure_legend(fig, variants)
-    fig.tight_layout()
-    _top_margin(fig, len(variants))
     return fig
 
 
@@ -443,16 +437,15 @@ def fig_precision(df, tag, env=None, *, suite="a", op="step", constraint="knapsa
 
 def fig_capacity_scaling(df, tag, env=None, *, suite="b", op="step", regularizer="shannon", batch=1):
     """Time and memory vs capacity C; failed configs are marked."""
-    all_rows = _select(df, tag, suite, ok=False, op=op, regularizer=regularizer)
+    all_rows = _select(df, tag, suite, ok=False, op=op, regularizer=regularizer, batch=batch)
     if all_rows.empty:
         return None
-    batch = _closest(all_rows["batch"], batch)
-    all_rows = all_rows[all_rows["batch"] == batch]
     ok = ok_rows(all_rows)
     items = sorted(all_rows["n"].unique())
-    fig, axes = plt.subplots(1, len(items) + 1, figsize=(3.1 * (len(items) + 1), 2.9), squeeze=False)
+    fig, axes = plt.subplots(1, len(items) + 1, figsize=(3.1 * (len(items) + 1), 3.3), squeeze=False, layout="constrained")
     variants = _variant_order(all_rows["variant"])
     failed_handle = Line2D([], [], color=MUTED, marker="x", linestyle="none", label="Not measured (memory or time limit)")
+    any_failed = bool((all_rows["status"] != "ok").any())
     for ax, n in zip(axes[0], items):
         panel = ok[ok["n"] == n]
         for v in variants:
@@ -480,20 +473,21 @@ def fig_capacity_scaling(df, tag, env=None, *, suite="b", op="step", regularizer
                 ax_m.plot(rows["capacity"], rows["est_table_bytes"] / 2**30, color=greys[k % len(greys)], linestyle=style,
                           marker=None, label=f"n = {n}, {'FP32' if dtype == 'float32' else 'FP64'}")  # fmt: skip
     env = env or {}
-    for value, label in ((env.get("gpu_memory_bytes"), "GPU memory"), (env.get("ram_bytes"), "Host RAM")):
-        if value:
-            ax_m.axhline(value / 2**30, color=PALETTE[7], linewidth=1.0, linestyle=":")
-            ax_m.text(ax_m.get_xlim()[0] if ax_m.lines else 1, value / 2**30, f" {label}", va="bottom", fontsize=7, color=TEXT)
     ax_m.set_xscale("log")
     ax_m.set_yscale("log")
+    limits = [(v / 2**30, label) for v, label in ((env.get("gpu_memory_bytes"), "GPU memory"), (env.get("ram_bytes"), "Host RAM")) if v]
+    if limits and ax_m.lines:
+        low, high = ax_m.get_ylim()
+        ax_m.set_ylim(low, max(high, max(v for v, _ in limits) * 3))
+        for value, label in limits:
+            ax_m.axhline(value, color=TEXT, linewidth=0.9, linestyle=":")
+            ax_m.text(ax_m.get_xlim()[1], value, f"{label} ", ha="right", va="bottom", fontsize=7, color=TEXT)
     ax_m.set_xlabel("Capacity C")
     ax_m.set_ylabel("Estimated DP table size (GiB)")
     ax_m.set_title(f"DP table memory ({OP_NAMES[op]})")
     if ax_m.lines:
         ax_m.legend(fontsize=7)
-    _figure_legend(fig, variants, extra=[failed_handle])
-    fig.tight_layout()
-    _top_margin(fig, len(variants) + 1)
+    _figure_legend(fig, variants, extra=[failed_handle] if any_failed else None)
     return fig
 
 
@@ -507,7 +501,7 @@ def fig_cpu_scaling(df, tag, env=None, *, suite="cpu_scaling", op="step"):
     fig, (ax_s, ax_w) = plt.subplots(1, 2, figsize=(7.0, 2.9))
     configs = [
         ("numba_opt", 256, 100, "numba_opt, B = 256, n = 100", "o", "-"),
-        ("numba_opt", 1, 1000, "numba_opt, B = 1, n = 1000, C = 1e5", "^", "-"),
+        ("numba_opt", 1, 1000, r"numba_opt, B = 1, n = 1000, C = $10^5$", "^", "-"),
         ("numba_ref", 256, 100, "numba_ref, B = 256, n = 100", "o", "--"),
     ]
     drawn = False
@@ -531,7 +525,9 @@ def fig_cpu_scaling(df, tag, env=None, *, suite="cpu_scaling", op="step"):
     threads = np.arange(1, max_threads + 1)
     ax_s.plot(threads, threads, color=MUTED, linestyle=":", linewidth=1.0, label="Ideal")
     ax_w.axhline(1.0, color=MUTED, linestyle=":", linewidth=1.0, label="Ideal")
+    ticks = sorted(int(t) for t in sub["threads"].dropna().unique())
     for ax in (ax_s, ax_w):
+        ax.set_xticks(ticks)
         if max_threads > 8:
             ax.axvline(8, color=MUTED, linestyle="--", linewidth=0.8)
             ax.text(8, ax.get_ylim()[1], " P-core count", va="top", fontsize=7, color=MUTED)
