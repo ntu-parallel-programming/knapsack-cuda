@@ -121,6 +121,20 @@ class Backend(abc.ABC):
     def synchronize(self) -> None:
         """Block until queued device work finished (no-op on CPU)."""
 
+    def resident_tables(self, op: str) -> float:
+        """Peak memory of ``op`` in units of one (B, n+1, C+1) table of ``self.dtype``.
+
+        Used by the benchmark's memory guard. Backends with large temporaries
+        override this so the guard stays conservative.
+        """
+        from knapsack_cuda.bench.guards import RESIDENT_TABLES
+
+        return RESIDENT_TABLES[op]
+
+    def describe(self, op: str) -> str:
+        """Backend-specific configuration used by the last ``op`` call (recorded in results)."""
+        return ""
+
     def prepare(self, problem: Problem) -> Inputs:
         return Inputs(
             theta=self.to_device(problem.theta),

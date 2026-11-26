@@ -27,9 +27,17 @@ def _import_torch():
 
 
 class TorchNaiveBackend(Backend):
-    """Algorithms 1-4 in PyTorch eager mode (CPU or CUDA)."""
+    """Algorithms 1-4 in PyTorch eager mode (CPU or CUDA).
+
+    Every recursion, including the final reductions, works one DP row at a
+    time, so temporaries stay O(B * C) and the peak memory is the DP tables
+    plus a few rows.
+    """
 
     name = "torch_naive"
+    # Measured peak (tables of the working dtype) plus headroom for per-row
+    # temporaries and int64 index rows (tests/test_memory_model.py).
+    RESIDENT_TABLES = {"value": 3.0, "layer": 4.0, "sample": 3.0, "vjp": 6.5, "step": 6.5}
 
     def __init__(self, device: str = "cpu", dtype: str = "float64", threads: int | None = None) -> None:
         torch = _import_torch()
@@ -59,6 +67,9 @@ class TorchNaiveBackend(Backend):
     def synchronize(self) -> None:
         if self._device.type == "cuda":
             self.torch.cuda.synchronize(self._device)
+
+    def resident_tables(self, op: str) -> float:
+        return self.RESIDENT_TABLES[op]
 
     def _full(self, shape, value):
         return self.torch.full(shape, value, dtype=self._dtype, device=self._device)
@@ -132,13 +143,14 @@ class TorchNaiveBackend(Backend):
             n = n_plus_1 - 1
             E = self._full((batch, n_plus_1, width), 0.0)
             E[:, n, capacity] = 1.0
+            y = self._full((batch, n), 0.0)
             cols = torch.arange(width, device=self._device)
             for i in range(n - 1, -1, -1):
-                idx = cols + weights[:, i : i + 1]
                 flow = E[:, i + 1] * Q[:, i + 1]
+                y[:, i] = flow.sum(dim=-1)
+                idx = cols + weights[:, i : i + 1]
                 pick = flow.gather(1, idx.clamp_max(capacity)) * (idx <= capacity)
                 E[:, i] = E[:, i + 1] * (1.0 - Q[:, i + 1]) + pick
-            y = (E[:, 1:] * Q[:, 1:]).sum(dim=-1)
             return state.with_layer(y, E)
 
     def sample(self, state: DPState, num_samples: int, seed: int):
@@ -201,10 +213,13 @@ class TorchNaiveBackend(Backend):
                 ) * (vd - vd.gather(1, idx_pc) + z_next)
                 Ed[:, i] = val + torch.where(idx_p <= capacity, term, zero)
 
-            # Assembly over all rows at once.
-            q = Q[:, 1:]
-            v_prev = Vd[:, :-1]
-            idx = cols.view(1, 1, width) - weights.unsqueeze(-1)
-            prev = torch.where(idx >= 0, v_prev.gather(2, idx.clamp_min(0)), torch.zeros_like(v_prev))
-            delta = prev - v_prev + z.unsqueeze(-1)
-            return (Ed[:, 1:] * q + E[:, 1:] * delta * self._dq_dv(q, gamma, regularizer)).sum(dim=-1)
+            # Assembly, one row at a time.
+            out = self._full((batch, n), 0.0)
+            for i in range(1, n + 1):
+                q = Q[:, i]
+                v_prev = Vd[:, i - 1]
+                idx = cols - weights[:, i - 1 : i]
+                prev = torch.where(idx >= 0, v_prev.gather(1, idx.clamp_min(0)), zero)
+                delta = prev - v_prev + z[:, i - 1 : i]
+                out[:, i - 1] = (Ed[:, i] * q + E[:, i] * delta * self._dq_dv(q, gamma, regularizer)).sum(dim=-1)
+            return out

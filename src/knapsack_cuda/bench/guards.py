@@ -10,9 +10,10 @@ from pathlib import Path
 RESIDENT_TABLES = {"value": 2, "layer": 3, "sample": 2, "vjp": 5, "step": 5}
 
 
-def table_bytes(op: str, batch: int, n: int, capacity: int, itemsize: int) -> int:
-    """Analytic memory footprint of the DP tables an op keeps resident."""
-    return RESIDENT_TABLES[op] * batch * (n + 1) * (capacity + 1) * itemsize
+def table_bytes(op: str, batch: int, n: int, capacity: int, itemsize: int, tables: float | None = None) -> int:
+    """Analytic memory footprint of an op: ``tables`` (B, n+1, C+1) tables."""
+    tables = RESIDENT_TABLES[op] if tables is None else tables
+    return int(tables * batch * (n + 1) * (capacity + 1) * itemsize)
 
 
 def _available_host_bytes() -> int:
