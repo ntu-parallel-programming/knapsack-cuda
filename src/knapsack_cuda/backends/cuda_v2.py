@@ -49,6 +49,32 @@ class _V2Backend(_ExtensionBackend):
     def resident_tables(self, op: str) -> float:
         return self.RESIDENT[op] + self.HEADROOM
 
+    # -- launch description (recorded as backend_config) -----------------
+    SHARED_LIMIT = -1  # -1: the device's opt-in limit (CUDA); the emulator passes its own
+
+    def _plan_warp_width(self, threads: int, warp: bool) -> int:
+        return 32
+
+    def _remember(self, family: str, batch: int, width: int, threads: int, warp: bool) -> None:
+        self._last_launch = getattr(self, "_last_launch", {})
+        self._last_launch[family] = (batch, width, threads, warp)
+
+    def describe(self, op: str) -> str:
+        family = {"value": "value", "layer": "layer", "vjp": "vjp", "step": "vjp"}.get(op)
+        last = getattr(self, "_last_launch", {}).get(family)
+        if last is None:
+            return ""
+        batch, width, threads, warp = last
+        rows = 4 if (family == "vjp" and self.fused) else 2
+        itemsize = 4 if self.dtype == "float32" else 8
+        shared_limit = self._ext_kwargs.get("shared_limit", self.SHARED_LIMIT)
+        t, groups, in_shared, _, _ = self._ext.launch_plan(
+            batch, width, itemsize, rows, threads, warp, self._allow_shared, shared_limit,
+            self._plan_warp_width(threads, warp),
+        )  # fmt: skip
+        kind = f"warp{t} groups={groups}" if warp else f"block{t}"
+        return f"{kind} rows={'shared' if in_shared else 'global'}"
+
     def _launch(self, family: str, inputs: Inputs, regularizer: str, gamma: float) -> tuple[int, bool]:
         """(threads per group, warp groups) for a kernel family; L3 overrides this."""
         return self._tpb, False
@@ -56,6 +82,7 @@ class _V2Backend(_ExtensionBackend):
     def value(self, inputs: Inputs, regularizer: str, gamma: float) -> DPState:
         validate(inputs.constraint, regularizer)
         threads, warp = self._launch("value", inputs, regularizer, gamma)
+        self._remember("value", inputs.theta.shape[0], int(inputs.capacity) + 1, threads, warp)
         v_final, Q = self._ext.value_v2(
             inputs.theta.contiguous(), inputs.weights.contiguous(), int(inputs.capacity), float(gamma),
             CONSTRAINT_CODES[inputs.constraint], REGULARIZER_CODES[regularizer], threads, warp,
@@ -65,6 +92,7 @@ class _V2Backend(_ExtensionBackend):
 
     def layer(self, state: DPState) -> DPState:
         threads, warp = self._launch("layer", state.inputs, state.regularizer, state.gamma)
+        self._remember("layer", state.Q.shape[0], state.Q.shape[2], threads, warp)
         y, E = self._ext.layer_v2(
             state.Q, state.inputs.weights.contiguous(), self.fused, threads, warp, self._allow_shared,
             **self._ext_kwargs,
@@ -79,6 +107,7 @@ class _V2Backend(_ExtensionBackend):
         z = z.to(dtype=self._dtype, device=self._device).contiguous()
         E = state.E if not self.fused else state.Q.new_empty(0)
         threads, warp = self._launch("vjp", state.inputs, state.regularizer, state.gamma)
+        self._remember("vjp", state.Q.shape[0], state.Q.shape[2], threads, warp)
         return self._ext.vjp_v2(
             state.Q, E, state.inputs.weights.contiguous(), z, float(state.gamma),
             REGULARIZER_CODES[state.regularizer], self.fused, threads, warp, self._allow_shared,
@@ -102,10 +131,39 @@ def _emulation_kwargs(schedule: str, shared_limit: int) -> dict:
     return {"schedule": schedule, "shared_limit": int(shared_limit)}
 
 
+class _GpuV2Backend(_V2Backend):
+    """A v2 level on the GPU. ``threads_per_block`` overrides the v1 launch rule (0 = automatic)."""
+
+    def __init__(
+        self,
+        device: str = "cuda",
+        dtype: str = "float64",
+        threads: int | None = None,
+        threads_per_block: int = 0,
+        allow_shared_rows: bool = True,
+    ) -> None:
+        if threads is not None:
+            raise BackendUnavailable(f"{self.name} does not take a thread count")
+        if device != "cuda":
+            raise BackendUnavailable(f"{self.name} runs on CUDA devices only")
+        from knapsack_cuda.backends._cuda_build import load_cuda
+
+        super().__init__(
+            "cuda", dtype, None, load_cuda(), threads_per_group=threads_per_block, allow_shared_rows=allow_shared_rows
+        )
+
+
+class CudaV2RowsBackend(_RowsLevel, _GpuV2Backend):
+    name = "cuda_v2_rows"
+
+
 class EmulatedCudaV2RowsBackend(_RowsLevel, _V2Backend):
     """cuda_v2_rows kernel bodies on the CPU; ``threads`` = emulated threads per group."""
 
     name = "cuda_v2_rows_emu"
+
+    def _plan_warp_width(self, threads: int, warp: bool) -> int:
+        return threads if warp else max(1, threads // 2)
 
     def __init__(
         self,
@@ -125,6 +183,10 @@ class EmulatedCudaV2RowsBackend(_RowsLevel, _V2Backend):
             "cpu", dtype, threads, load_emulation(), threads_per_group=threads or 1,
             allow_shared_rows=allow_shared_rows, ext_kwargs=_emulation_kwargs(schedule, shared_limit),
         )  # fmt: skip
+
+
+class CudaV2FusedBackend(_FusedLevel, _GpuV2Backend):
+    name = "cuda_v2_fused"
 
 
 class EmulatedCudaV2FusedBackend(_FusedLevel, EmulatedCudaV2RowsBackend):
