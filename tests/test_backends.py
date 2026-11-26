@@ -1,0 +1,127 @@
+"""Every registered backend must reproduce the vendored official implementation."""
+
+from __future__ import annotations
+
+import functools
+
+import numpy as np
+import pytest
+
+from bruteforce import check_operator_invariants, check_samples_feasible
+from knapsack_cuda.backends import BackendUnavailable, get_backend
+from knapsack_cuda.problems import Problem, make_knapsack, make_large_capacity, make_topk
+from knapsack_cuda.reference import diff_knapsack as dk
+
+REGULARIZERS = ("shannon", "gini", "tsallis")
+GAMMA = 5.0
+
+# (backend, device, dtype, threads); threads=None means "all available".
+VARIANTS = [
+    ("numba_ref", "cpu", "float64", 1),
+    ("numba_ref", "cpu", "float64", None),
+]
+
+
+def variant_id(v):
+    name, device, dtype, threads = v
+    return f"{name}-{device}-{dtype}-{'all' if threads is None else threads}T"
+
+
+def make_backend(variant):
+    name, device, dtype, threads = variant
+    try:
+        return get_backend(name, device=device, dtype=dtype, threads=threads)
+    except BackendUnavailable as exc:
+        pytest.skip(str(exc))
+
+
+PROBLEMS = {
+    "knapsack": lambda: make_knapsack(batch=3, n=12, seed=0),
+    "topk": lambda: make_topk(batch=3, n=12, seed=1, k=4),
+    "large_c": lambda: make_large_capacity(batch=2, n=10, capacity=60, seed=2),
+}
+
+
+@functools.cache
+def official(problem_key: str, regularizer: str):
+    p = PROBLEMS[problem_key]()
+    constraint = "top_k" if p.constraint == "topk" else "knapsack"
+    values, v_table, q_table = dk.dp_value(p.theta, p.capacity, GAMMA, p.weights, constraint, regularizer)
+    y, e_table = dk.dp_layer(v_table, q_table, p.weights)
+    z = np.random.default_rng(3).standard_normal(p.theta.shape)
+    vjp = dk.dp_vjp(z, v_table, q_table, e_table, GAMMA, p.weights, regularizer)
+    return p, z, values, y, vjp
+
+
+def tolerances(dtype: str, reference: np.ndarray) -> dict:
+    if dtype == "float64":
+        return {"rtol": 1e-9, "atol": 1e-9 * max(1.0, float(np.abs(reference).max()))}
+    # float32: ~n*C accumulated roundings of values up to ~1e2 at n <= 12.
+    return {"rtol": 0.0, "atol": 1e-4 * max(1.0, float(np.abs(reference).max()))}
+
+
+@pytest.mark.parametrize("variant", VARIANTS, ids=variant_id)
+@pytest.mark.parametrize("problem_key", list(PROBLEMS))
+@pytest.mark.parametrize("regularizer", REGULARIZERS)
+def test_backend_matches_official(variant, problem_key, regularizer):
+    backend = make_backend(variant)
+    p, z, ref_values, ref_y, ref_vjp = official(problem_key, regularizer)
+    inputs = backend.prepare(p)
+    state = backend.value(inputs, regularizer, GAMMA)
+    state = backend.layer(state)
+    vjp = backend.vjp(state, backend.to_device(z))
+    step = backend.step(inputs, backend.to_device(z), regularizer, GAMMA)
+    backend.synchronize()
+
+    values = backend.to_numpy(state.v_final)
+    y = backend.to_numpy(state.y)
+    np.testing.assert_allclose(values, ref_values, **tolerances(variant[2], ref_values))
+    np.testing.assert_allclose(y, ref_y, **tolerances(variant[2], ref_y))
+    np.testing.assert_allclose(backend.to_numpy(vjp), ref_vjp, **tolerances(variant[2], ref_vjp))
+    np.testing.assert_allclose(backend.to_numpy(step), ref_vjp, **tolerances(variant[2], ref_vjp))
+    check_operator_invariants(y, p.weights, p.capacity, p.constraint, atol=1e-5)
+
+
+@pytest.mark.parametrize("variant", VARIANTS, ids=variant_id)
+@pytest.mark.parametrize("problem_key", ["knapsack", "topk"])
+def test_backend_samples_unbiased(variant, problem_key):
+    backend = make_backend(variant)
+    p, _, _, ref_y, _ = official(problem_key, "shannon")
+    state = backend.layer(backend.value(backend.prepare(p), "shannon", GAMMA))
+    num_samples = 20_000
+    samples = backend.to_numpy(backend.sample(state, num_samples, seed=0))
+    assert samples.shape == (p.batch, num_samples, p.n)
+    check_samples_feasible(samples, p.weights, p.capacity, p.constraint)
+    np.testing.assert_allclose(samples.mean(axis=1), ref_y, atol=5 / np.sqrt(num_samples))
+
+
+@pytest.mark.parametrize("variant", VARIANTS, ids=variant_id)
+@pytest.mark.parametrize("regularizer", REGULARIZERS)
+def test_backend_overweight_item_never_selected(variant, regularizer):
+    backend = make_backend(variant)
+    weights = np.array([[7, 2, 3, 2], [6, 1, 1, 1]], dtype=np.int64)
+    theta = np.array([[9.0, 1.0, 1.0, 1.0], [1.0, 2.0, 2.0, 2.0]])
+    p = Problem(theta, weights, 6, "knapsack", seed=0)
+    state = backend.layer(backend.value(backend.prepare(p), regularizer, 1e-3))
+    y = backend.to_numpy(state.y)
+    assert y[0, 0] == 0.0
+    samples = backend.to_numpy(backend.sample(state, 500, seed=1))
+    assert np.all(samples[0, :, 0] == 0.0)
+    check_samples_feasible(samples, weights, 6, "knapsack")
+
+
+def test_get_backend_rejects_unknown():
+    with pytest.raises(BackendUnavailable, match="unknown backend"):
+        get_backend("does_not_exist")
+
+
+def test_numba_ref_rejects_float32():
+    with pytest.raises(BackendUnavailable, match="float64"):
+        get_backend("numba_ref", dtype="float32")
+
+
+def test_numba_rejects_too_many_threads():
+    import numba
+
+    with pytest.raises(BackendUnavailable, match="threads"):
+        get_backend("numba_ref", threads=numba.config.NUMBA_NUM_THREADS + 1)
