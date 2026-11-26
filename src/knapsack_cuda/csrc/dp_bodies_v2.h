@@ -54,4 +54,59 @@ KC_D T row_sum_collect(const Ctx& ctx, const T* slots, int64_t parity) {
   return total;
 }
 
+// Row buffer k (of `width` elements) of a ping-pong pair.
+template <class T>
+KC_HD T* row_buffer(T* rows, int64_t k, int64_t width) {
+  return rows + (k & 1) * width;
+}
+
+// Algorithm 1 with the V rows in two ping-pong buffers (L1 and later): row i
+// of V lives in buffer i & 1 and only Q is written to global memory. The cell
+// arithmetic is that of value_body, so Q is identical to cuda_v1.
+template <class Ctx, class T>
+KC_D void value_rows_body(const Ctx& ctx, const T* theta, const int64_t* weights, int64_t n, int64_t C, T gamma,
+                          int constraint, int reg, T* rows, T* Q, T* v_final) {
+  const int64_t b = ctx.instance;
+  const int64_t width = C + 1;
+  const T ninf = neg_inf<T>();
+
+  for (int64_t c = ctx.tid; c < width; c += ctx.nthreads) {
+    rows[c] = (c == 0 || constraint == KC_KNAPSACK) ? T(0) : ninf;
+    Q[table_offset(b, 0, c, n, width)] = T(0);
+  }
+  ctx.sync();
+
+  for (int64_t i = 1; i <= n; ++i) {
+    const T ti = theta[b * n + (i - 1)];
+    const int64_t wi = weights[b * n + (i - 1)];
+    const T* prev = row_buffer(rows, i - 1, width);
+    T* cur = row_buffer(rows, i, width);
+    for (int64_t c = ctx.tid; c < width; c += ctx.nthreads) {
+      const T v_skip = prev[c];
+      T v_pick = ninf;
+      if (c >= wi) {
+        const T p = prev[c - wi];
+        if (p > ninf) {
+          v_pick = p + ti;
+        }
+      }
+      const int64_t o = table_offset(b, i, c, n, width);
+      if (v_skip <= ninf && v_pick <= ninf) {
+        cur[c] = ninf;
+        Q[o] = T(0);
+      } else {
+        T v, q;
+        smooth_max(v_skip, v_pick, gamma, reg, v, q);
+        cur[c] = v;
+        Q[o] = q;
+      }
+    }
+    ctx.sync();
+  }
+
+  if (ctx.tid == 0) {
+    v_final[b] = row_buffer(rows, n, width)[C];
+  }
+}
+
 }  // namespace kc

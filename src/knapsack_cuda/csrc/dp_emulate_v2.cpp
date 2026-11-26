@@ -3,7 +3,9 @@
 // read of a row that was never written poisons the result.
 #include <torch/extension.h>
 
+#include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <string>
 #include <vector>
@@ -73,6 +75,102 @@ at::Tensor warp_sum_probe(at::Tensor values, int64_t warp_width, const std::stri
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// Emulated launches of the v2 kernels
+// ---------------------------------------------------------------------------
+
+constexpr int64_t kEmuSharedLimit = 101376;  // sm_89 opt-in limit
+
+struct EmuOptions {
+  int warp_width;      // 0: max(1, threads / 2); warp groups always use threads
+  int64_t shared_limit;
+  Schedule schedule;
+};
+
+int resolve_warp_width(int threads, bool warp_groups, int warp_width) {
+  if (warp_groups) return threads;
+  if (warp_width > 0) return std::min(warp_width, threads);
+  return std::max(1, threads / 2);
+}
+
+// Shared memory of every emulated block and the global scratch rows, all NaN.
+template <class T>
+class EmuLaunch {
+ public:
+  EmuLaunch(int64_t batch, int64_t width, int rows, int threads, bool warp_groups, bool allow_shared,
+            const EmuOptions& opt)
+      : batch_(batch), width_(width), rows_(rows) {
+    if (threads == 0) threads = kc::threads_for_width(width, 0);
+    warp_width_ = resolve_warp_width(threads, warp_groups, opt.warp_width);
+    plan_ = kc::plan_launch(batch, width, static_cast<int>(sizeof(T)), rows, threads, warp_groups, allow_shared,
+                            opt.shared_limit, warp_width_);
+    schedule_ = opt.schedule;
+    shared_.assign(static_cast<size_t>(plan_.grid * plan_.shared_bytes / static_cast<int64_t>(sizeof(T))), nan());
+    if (!plan_.rows_in_shared) {
+      scratch_.assign(static_cast<size_t>(batch * rows * width), nan());
+    }
+  }
+
+  // Runs body(ctx, slots, rows) for every instance (groups past the batch return at once).
+  void run(const std::function<void(const EmuGroupCtx&, T*, T*)>& body) {
+    const int64_t gpb = plan_.groups_per_block;
+    const int64_t per_block = plan_.shared_bytes / static_cast<int64_t>(sizeof(T));
+    const int64_t per_group = plan_.group_bytes / static_cast<int64_t>(sizeof(T));
+    const int64_t slot_elems = plan_.slot_bytes / static_cast<int64_t>(sizeof(T));
+    launch_groups(plan_.grid * gpb, plan_.threads, warp_width_, schedule_, [&](const EmuGroupCtx& ctx) {
+      if (ctx.instance >= batch_) return;  // whole group leaves, as on the GPU
+      T* group = shared_.data() + (ctx.instance / gpb) * per_block + (ctx.instance % gpb) * per_group;
+      T* rows = plan_.rows_in_shared ? group + slot_elems : scratch_.data() + ctx.instance * rows_ * width_;
+      body(ctx, group, rows);
+    });
+  }
+
+ private:
+  static T nan() { return std::numeric_limits<T>::quiet_NaN(); }
+  int64_t batch_, width_;
+  int rows_;
+  int warp_width_ = 1;
+  kc::LaunchPlan plan_{};
+  Schedule schedule_ = Schedule::kReverse;
+  std::vector<T> shared_;
+  std::vector<T> scratch_;
+};
+
+EmuOptions options(int64_t warp_width, int64_t shared_limit, const std::string& schedule) {
+  return EmuOptions{static_cast<int>(warp_width), shared_limit, parse_schedule(schedule)};
+}
+
+void check_theta_weights(const at::Tensor& theta, const at::Tensor& weights) {
+  TORCH_CHECK(theta.dim() == 2 && theta.is_contiguous(), "theta must be a contiguous (B, n) tensor");
+  TORCH_CHECK(weights.sizes() == theta.sizes() && weights.is_contiguous(), "weights must match theta");
+  TORCH_CHECK(weights.scalar_type() == at::kLong, "weights must be int64");
+}
+
+std::vector<at::Tensor> value_v2(at::Tensor theta, at::Tensor weights, int64_t capacity, double gamma,
+                                 int64_t constraint, int64_t regularizer, int64_t threads, bool warp_groups,
+                                 bool allow_shared_rows, int64_t warp_width, int64_t shared_limit,
+                                 const std::string& schedule) {
+  check_theta_weights(theta, weights);
+  const int64_t batch = theta.size(0), n = theta.size(1), width = capacity + 1;
+  const EmuOptions opt = options(warp_width, shared_limit, schedule);
+  auto Q = at::full({batch, n + 1, width}, kNaN, theta.options());  // every cell must be written
+  auto v_final = at::full({batch}, kNaN, theta.options());
+  if (batch == 0) return {v_final, Q};
+  AT_DISPATCH_FLOATING_TYPES(theta.scalar_type(), "kc_emu_value_v2", [&] {
+    const scalar_t* th = theta.data_ptr<scalar_t>();
+    const int64_t* w = weights.data_ptr<int64_t>();
+    scalar_t* q = Q.data_ptr<scalar_t>();
+    scalar_t* vf = v_final.data_ptr<scalar_t>();
+    const scalar_t g = static_cast<scalar_t>(gamma);
+    EmuLaunch<scalar_t> launch(batch, width, 2, static_cast<int>(threads), warp_groups, allow_shared_rows, opt);
+    launch.run([&](const EmuGroupCtx& ctx, scalar_t*, scalar_t* rows) {
+      kc::value_rows_body(ctx, th, w, n, capacity, g, static_cast<int>(constraint), static_cast<int>(regularizer),
+                          rows, q, vf);
+    });
+  });
+  return {v_final, Q};
+}
+
 // (threads, groups_per_block, rows_in_shared, shared_bytes, grid)
 pybind11::tuple launch_plan(int64_t batch, int64_t width, int64_t itemsize, int64_t rows, int64_t threads,
                             bool warp_groups, bool allow_shared_rows, int64_t shared_limit, int64_t warp_width) {
@@ -88,6 +186,11 @@ void register_v2(pybind11::module& m) {
   m.def("launch_plan", &launch_plan, "launch plan of the v2 kernels", pybind11::arg("batch"), pybind11::arg("width"),
         pybind11::arg("itemsize"), pybind11::arg("rows"), pybind11::arg("threads"), pybind11::arg("warp_groups"),
         pybind11::arg("allow_shared_rows"), pybind11::arg("shared_limit"), pybind11::arg("warp_width") = 32);
+  m.def("value_v2", &value_v2, "Algorithm 1, rows in shared memory (emulated)", pybind11::arg("theta"),
+        pybind11::arg("weights"), pybind11::arg("capacity"), pybind11::arg("gamma"), pybind11::arg("constraint"),
+        pybind11::arg("regularizer"), pybind11::arg("threads"), pybind11::arg("warp_groups"),
+        pybind11::arg("allow_shared_rows"), pybind11::arg("warp_width") = 0,
+        pybind11::arg("shared_limit") = kEmuSharedLimit, pybind11::arg("schedule") = "reverse");
   m.def("_race_probe", &race_probe, "Pascal recurrence on ping-pong rows (scheduler test)");
   m.def("_divergent_sync_v2", &divergent_sync_v2, "only thread 0 reaches the barrier (scheduler test)");
   m.def("_warp_sum_probe", &warp_sum_probe, "deferred per-row sums (reduction test)");

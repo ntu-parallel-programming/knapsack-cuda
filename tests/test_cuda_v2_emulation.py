@@ -7,6 +7,7 @@ deterministic wrong result instead of a rare one.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import time
 
@@ -15,6 +16,28 @@ import pytest
 import torch
 
 from knapsack_cuda.backends._cuda_build import load_emulation
+from knapsack_cuda.problems import make_knapsack, make_large_capacity, make_topk
+from knapsack_cuda.reference import diff_knapsack as dk
+
+CONSTRAINT_CODES = {"knapsack": 0, "topk": 1}
+REGULARIZER_CODES = {"shannon": 0, "gini": 1, "tsallis": 2}
+GAMMA = 5.0
+
+
+def _zero_weights():
+    p = make_knapsack(batch=3, n=12, seed=4)
+    weights = p.weights.copy()
+    weights[:, ::3] = 0
+    return dataclasses.replace(p, weights=weights)
+
+
+PROBLEMS = {
+    "knapsack": lambda: make_knapsack(batch=3, n=12, seed=0),
+    "topk": lambda: make_topk(batch=3, n=12, seed=1, k=4),
+    "large_c": lambda: make_large_capacity(batch=2, n=10, capacity=60, seed=2),
+    "zero_weights": _zero_weights,
+    "c0": lambda: dataclasses.replace(make_knapsack(batch=2, n=6, seed=5), capacity=0),
+}
 
 
 @pytest.fixture(scope="module")
@@ -70,3 +93,79 @@ def test_deferred_row_sums(emu, threads, warp_width, schedule):
     values = torch.arange(3 * threads, dtype=torch.float64).reshape(3, threads) + 0.5
     out = emu._warp_sum_probe(values, warp_width, schedule)
     assert torch.allclose(out, values.sum(dim=1))
+
+
+# ---------------------------------------------------------------------------
+# L1 value: rows in shared memory, no V table
+# ---------------------------------------------------------------------------
+
+
+def th(p):
+    return torch.as_tensor(p.theta).contiguous()
+
+
+def w(p):
+    return torch.as_tensor(p.weights, dtype=torch.int64).contiguous()
+
+
+def official_value(p, regularizer):
+    constraint = "top_k" if p.constraint == "topk" else "knapsack"
+    return dk.dp_value(p.theta, p.capacity, GAMMA, p.weights, constraint, regularizer)
+
+
+def value_v2(emu, p, regularizer, threads, warp_groups=False, allow_shared=True, **kw):
+    return emu.value_v2(th(p), w(p), p.capacity, GAMMA, CONSTRAINT_CODES[p.constraint],
+                        REGULARIZER_CODES[regularizer], threads, warp_groups, allow_shared, **kw)  # fmt: skip
+
+
+@pytest.mark.parametrize("problem_key", list(PROBLEMS))
+@pytest.mark.parametrize("regularizer", list(REGULARIZER_CODES))
+@pytest.mark.parametrize("threads,warp_groups", [(1, False), (3, False), (4, False), (2, True)])
+@pytest.mark.parametrize("schedule", ["forward", "reverse"])
+@pytest.mark.parametrize("allow_shared", [True, False])
+def test_value_v2_matches_official(emu, problem_key, regularizer, threads, warp_groups, schedule, allow_shared):
+    p = PROBLEMS[problem_key]()
+    values, _, q_ref = official_value(p, regularizer)
+    v, q = value_v2(emu, p, regularizer, threads, warp_groups, allow_shared, schedule=schedule)
+    np.testing.assert_allclose(v.numpy(), values, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(q.numpy(), q_ref, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("problem_key", list(PROBLEMS))
+@pytest.mark.parametrize("regularizer", list(REGULARIZER_CODES))
+def test_value_v2_equals_v1_bitwise(emu, problem_key, regularizer):
+    p = PROBLEMS[problem_key]()
+    v1_final, _, v1_q = emu.value(th(p), w(p), p.capacity, GAMMA, CONSTRAINT_CODES[p.constraint],
+                                  REGULARIZER_CODES[regularizer], 3)  # fmt: skip
+    v2_final, v2_q = value_v2(emu, p, regularizer, 3)
+    assert torch.equal(v2_q, v1_q)
+    assert torch.equal(v2_final, v1_final)
+
+
+def test_value_v2_float32(emu):
+    p = PROBLEMS["knapsack"]()
+    values, _, q_ref = official_value(p, "shannon")
+    v, q = emu.value_v2(th(p).float(), w(p), p.capacity, GAMMA, 0, 0, 4, False, True)
+    assert v.dtype == torch.float32 and q.dtype == torch.float32
+    np.testing.assert_allclose(v.numpy(), values, rtol=1e-5)
+    np.testing.assert_allclose(q.numpy(), q_ref, atol=1e-5)
+
+
+@pytest.mark.parametrize("schedule", ["forward", "reverse", "concurrent"])
+def test_value_v2_warp_group_tail(emu, schedule):
+    # 5 instances in blocks of 4 warp groups: the second block has 3 groups past the batch.
+    p = make_knapsack(batch=5, n=8, seed=6)
+    assert emu.launch_plan(5, p.capacity + 1, 8, 2, 2, True, True, 101376, warp_width=2)[1] == 4
+    values, _, q_ref = official_value(p, "gini")
+    v, q = value_v2(emu, p, "gini", 2, True, True, schedule=schedule)
+    np.testing.assert_allclose(v.numpy(), values, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(q.numpy(), q_ref, rtol=1e-12, atol=1e-12)
+
+
+def test_value_v2_empty_shapes(emu):
+    p = make_knapsack(batch=2, n=5, seed=7)
+    v, q = emu.value_v2(th(p)[:0], w(p)[:0], p.capacity, GAMMA, 0, 0, 2, False, True)
+    assert v.shape == (0,) and q.shape == (0, 6, p.capacity + 1)
+    v, q = emu.value_v2(th(p)[:, :0].contiguous(), w(p)[:, :0].contiguous(), 7, GAMMA, 0, 0, 2, False, True)
+    assert torch.equal(v, torch.zeros(2, dtype=torch.float64))
+    assert torch.equal(q, torch.zeros(2, 1, 8, dtype=torch.float64))
