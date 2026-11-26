@@ -31,7 +31,7 @@ def load_emulation():
 
         return cpp_extension.load(
             name="knapsack_cuda_emu",
-            sources=[str(CSRC / "dp_emulate.cpp")],
+            sources=[str(CSRC / "dp_emulate.cpp"), str(CSRC / "dp_emulate_v2.cpp")],
             extra_include_paths=[str(CSRC)],
             extra_cflags=["-O3", "-pthread"],
             extra_ldflags=["-pthread"],
