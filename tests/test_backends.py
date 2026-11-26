@@ -27,6 +27,10 @@ VARIANTS = [
     ("torch_naive", "cpu", "float32", None),
     ("torch_naive", "cuda", "float64", None),
     ("torch_naive", "cuda", "float32", None),
+    ("cuda_v1_emu", "cpu", "float64", 1),
+    ("cuda_v1_emu", "cpu", "float64", 4),
+    ("cuda_v1_emu", "cpu", "float32", 1),
+    ("cuda_v1_emu", "cpu", "float32", 4),
 ]
 
 

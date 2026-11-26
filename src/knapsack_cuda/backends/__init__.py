@@ -37,6 +37,11 @@ def get_backend(
         from knapsack_cuda.backends.numba_opt import NumbaOptBackend
 
         return NumbaOptBackend(device=device, dtype=dtype, threads=threads, **options)
+    if name == "cuda_v1_emu":
+        # Test-only: the CUDA kernel bodies emulated on the CPU (not in BACKEND_NAMES).
+        from knapsack_cuda.backends.cuda_v1 import EmulatedCudaV1Backend
+
+        return EmulatedCudaV1Backend(device=device, dtype=dtype, threads=threads, **options)
     if name == "torch_naive":
         from knapsack_cuda.backends.torch_naive import TorchNaiveBackend
 

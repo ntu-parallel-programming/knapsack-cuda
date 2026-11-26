@@ -70,3 +70,27 @@ def test_table_offset_is_64_bit(emu):
 def test_divergent_sync_is_detected(emu):
     with pytest.raises(RuntimeError, match="divergent"):
         emu._divergent_sync(4, 0.5)
+
+
+@pytest.mark.parametrize("threads", [2, 3, 5])
+@pytest.mark.parametrize(
+    "make", [lambda: make_topk(batch=2, n=10, seed=3, k=1), lambda: make_knapsack(batch=2, n=9, seed=4)],
+    ids=["topk_k1", "knapsack_n9"],
+)
+@pytest.mark.parametrize("regularizer", ["shannon", "tsallis"])
+def test_emulation_thread_counts(threads, make, regularizer):
+    """Fewer columns than threads, or a column count not divisible by the threads."""
+    from knapsack_cuda.backends import get_backend
+
+    p = make()
+    z = torch.as_tensor(np.random.default_rng(7).standard_normal(p.theta.shape))
+
+    def run(t):
+        backend = get_backend("cuda_v1_emu", dtype="float64", threads=t)
+        state = backend.layer(backend.value(backend.prepare(p), regularizer, GAMMA))
+        return state.y.numpy(), backend.vjp(state, z).numpy()
+
+    y1, vjp1 = run(1)
+    yt, vjpt = run(threads)
+    np.testing.assert_allclose(yt, y1, rtol=1e-12, atol=1e-14)
+    np.testing.assert_allclose(vjpt, vjp1, rtol=1e-12, atol=1e-14)
