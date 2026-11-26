@@ -226,3 +226,52 @@ def test_rows_level_empty_shapes(emu):
     assert y.shape == (2, 0) and torch.equal(E[:, 0, :], torch.tensor([[0, 0, 0, 0, 0, 1.0]] * 2))
     out = emu.vjp_v2(q, E, weights, torch.zeros(2, 0, dtype=torch.float64), GAMMA, 0, False, 2, False, True)
     assert out.shape == (2, 0)
+
+
+# ---------------------------------------------------------------------------
+# L2 fused: row reductions inside the sweeps, no E / E-dot tables
+# ---------------------------------------------------------------------------
+
+FUSED_PROBLEMS = {**PROBLEMS, "batch5": lambda: make_knapsack(batch=5, n=9, seed=8)}
+
+
+@pytest.mark.parametrize("problem_key", list(FUSED_PROBLEMS))
+@pytest.mark.parametrize("regularizer", list(REGULARIZER_CODES))
+@pytest.mark.parametrize("threads,warp_groups", [(1, False), (5, False), (4, False), (2, True)])
+@pytest.mark.parametrize("schedule", ["forward", "reverse"])
+def test_fused_level_equals_rows_level(emu, problem_key, regularizer, threads, warp_groups, schedule):
+    p = FUSED_PROBLEMS[problem_key]()
+    _, q = value_v2(emu, p, regularizer, 3)
+    z = torch.as_tensor(np.random.default_rng(9).standard_normal(p.theta.shape))
+    reg = REGULARIZER_CODES[regularizer]
+    y_rows, E = emu.layer_v2(q, w(p), False, 3, False, True)
+    vjp_rows = emu.vjp_v2(q, E, w(p), z, GAMMA, reg, False, 3, False, True)
+    y, E_fused = emu.layer_v2(q, w(p), True, threads, warp_groups, True, schedule=schedule)
+    assert E_fused.numel() == 0
+    out = emu.vjp_v2(q, q.new_empty(0), w(p), z, GAMMA, reg, True, threads, warp_groups, True, schedule=schedule)
+    np.testing.assert_allclose(y.numpy(), y_rows.numpy(), rtol=1e-12, atol=1e-12)
+    scale = max(1.0, float(vjp_rows.abs().max()))
+    np.testing.assert_allclose(out.numpy(), vjp_rows.numpy(), rtol=1e-12, atol=1e-12 * scale)
+
+
+@pytest.mark.parametrize("schedule", ["forward", "reverse"])
+def test_fused_level_global_rows(emu, schedule):
+    p = PROBLEMS["large_c"]()
+    q_table, y_ref, _, z, vjp_ref = official_all(p, "tsallis")
+    q = torch.as_tensor(q_table)
+    y, _ = emu.layer_v2(q, w(p), True, 4, False, False, schedule=schedule)
+    out = emu.vjp_v2(q, q.new_empty(0), w(p), torch.as_tensor(z), GAMMA, 2, True, 4, False, False, schedule=schedule)
+    np.testing.assert_allclose(y.numpy(), y_ref, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(out.numpy(), vjp_ref, rtol=1e-9, atol=1e-9 * max(1.0, float(np.abs(vjp_ref).max())))
+
+
+def test_fused_empty_shapes(emu):
+    q = torch.zeros(0, 4, 6, dtype=torch.float64)
+    y, E = emu.layer_v2(q, torch.zeros(0, 3, dtype=torch.int64), True, 2, False, True)
+    assert y.shape == (0, 3) and E.numel() == 0
+    q = torch.zeros(2, 1, 6, dtype=torch.float64)
+    weights = torch.zeros(2, 0, dtype=torch.int64)
+    y, _ = emu.layer_v2(q, weights, True, 2, False, True)
+    assert y.shape == (2, 0)
+    out = emu.vjp_v2(q, q.new_empty(0), weights, torch.zeros(2, 0, dtype=torch.float64), GAMMA, 0, True, 2, False, True)
+    assert out.shape == (2, 0)

@@ -166,8 +166,9 @@ class ConcurrentSync final : public GroupSync {
   std::vector<std::unique_ptr<Barrier>> warps_;
 };
 
-// One thread at a time; the baton passes at every barrier and when a thread
-// finishes, to the next runnable thread in schedule order (cyclically).
+// One thread at a time. A thread that blocks at a barrier or finishes passes
+// the baton to the next runnable thread in schedule order (cyclically); the
+// thread that completes a barrier hands it to the first released thread.
 class SerialSync final : public GroupSync {
  public:
   SerialSync(int nthreads, int warp_width, bool reverse)
@@ -191,14 +192,23 @@ class SerialSync final : public GroupSync {
     key_[static_cast<size_t>(tid)] = key;
     int& arrived = key < 0 ? arrived_group_ : arrived_warp_[static_cast<size_t>(key)];
     if (++arrived == members(key)) {
+      // The released threads keep running, the first of them in schedule order:
+      // after a warp barrier that warp runs ahead of the others, so a missing
+      // group barrier lets it read rows the other warps have not written yet.
       arrived = 0;
-      for (int t = 0; t < n_; ++t) {
+      int first = -1;
+      for (int k = 0; k < n_; ++k) {
+        const int t = order_[static_cast<size_t>(k)];
         if (state_[static_cast<size_t>(t)] == kBlocked && key_[static_cast<size_t>(t)] == key) {
           state_[static_cast<size_t>(t)] = kRunnable;
+          if (first < 0) first = t;
         }
       }
+      baton_ = first;
+      cv_.notify_all();
+    } else {
+      pass_baton(tid);
     }
-    pass_baton(tid);
     wait_for_turn(lock, tid);
   }
 

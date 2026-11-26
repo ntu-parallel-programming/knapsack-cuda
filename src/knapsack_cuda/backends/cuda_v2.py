@@ -72,6 +72,10 @@ class _V2Backend(_ExtensionBackend):
         return state.with_layer(y, None if self.fused else E)
 
     def vjp(self, state: DPState, z):
+        if not self.fused and state.E is None:
+            raise ValueError(
+                "this DPState has no E table (it comes from a fused level); run layer and vjp with the same backend"
+            )
         z = z.to(dtype=self._dtype, device=self._device).contiguous()
         E = state.E if not self.fused else state.Q.new_empty(0)
         threads, warp = self._launch("vjp", state.inputs, state.regularizer, state.gamma)
@@ -86,6 +90,12 @@ class _RowsLevel:
     level = 1
     fused = False
     RESIDENT = {"value": 1.0, "layer": 2.0, "sample": 1.0, "vjp": 4.0, "step": 4.0}
+
+
+class _FusedLevel:
+    level = 2
+    fused = True
+    RESIDENT = {"value": 1.0, "layer": 1.0, "sample": 1.0, "vjp": 2.0, "step": 2.0}
 
 
 def _emulation_kwargs(schedule: str, shared_limit: int) -> dict:
@@ -115,3 +125,9 @@ class EmulatedCudaV2RowsBackend(_RowsLevel, _V2Backend):
             "cpu", dtype, threads, load_emulation(), threads_per_group=threads or 1,
             allow_shared_rows=allow_shared_rows, ext_kwargs=_emulation_kwargs(schedule, shared_limit),
         )  # fmt: skip
+
+
+class EmulatedCudaV2FusedBackend(_FusedLevel, EmulatedCudaV2RowsBackend):
+    """cuda_v2_fused kernel bodies on the CPU; ``threads`` = emulated threads per group."""
+
+    name = "cuda_v2_fused_emu"

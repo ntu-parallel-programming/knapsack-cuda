@@ -12,6 +12,7 @@ from knapsack_cuda.layers import DifferentiableKnapsack, knapsack_layer
 BACKENDS = {
     "torch_naive": lambda dtype: get_backend("torch_naive", dtype=dtype),
     "cuda_v1_emu": lambda dtype: get_backend("cuda_v1_emu", dtype=dtype, threads=4),
+    "cuda_v2_fused_emu": lambda dtype: get_backend("cuda_v2_fused_emu", dtype=dtype, threads=3),
 }
 
 

@@ -218,4 +218,54 @@ KC_D void edot_rows_body(const Ctx& ctx, const T* Q, const T* E, const T* Vd, co
   }
 }
 
+// Algorithm 4, fused backward of L2: one sweep that recomputes E (exactly as
+// layer_rows_body), computes E-dot (as edot_body) and accumulates the output
+// of item i + 1 (as rowdot_vjp_body) from E[i+1], E-dot[i+1], Q[i+1], V-dot[i].
+// `rows` holds four buffers: the E pair, then the E-dot pair. No E or E-dot table.
+template <class Ctx, class T>
+KC_D void vjp_back_fused_body(const Ctx& ctx, const T* Q, const T* Vd, const int64_t* weights, const T* z, int64_t n,
+                              int64_t C, T gamma, int reg, T* rows, T* slots, T* out) {
+  const int64_t b = ctx.instance;
+  const int64_t width = C + 1;
+  T* e_rows = rows;
+  T* ed_rows = rows + 2 * width;
+  T* e_last = row_buffer(e_rows, n, width);
+  T* ed_last = row_buffer(ed_rows, n, width);
+  for (int64_t c = ctx.tid; c < width; c += ctx.nthreads) {
+    e_last[c] = (c == C) ? T(1) : T(0);
+    ed_last[c] = T(0);
+  }
+  ctx.sync();
+  for (int64_t i = n - 1; i >= 0; --i) {
+    const int64_t w_next = weights[b * n + i];
+    const T z_next = z[b * n + i];
+    const T* e_up = row_buffer(e_rows, i + 1, width);
+    const T* ed_up = row_buffer(ed_rows, i + 1, width);
+    T* e_cur = row_buffer(e_rows, i, width);
+    T* ed_cur = row_buffer(ed_rows, i, width);
+    T partial = T(0);
+    for (int64_t c = ctx.tid; c < width; c += ctx.nthreads) {
+      const T q_skip = Q[table_offset(b, i + 1, c, n, width)];
+      const T vd = Vd[table_offset(b, i, c, n, width)];
+      const T prev_skip = (c >= w_next) ? Vd[table_offset(b, i, c - w_next, n, width)] : T(0);
+      const T dq_skip = dq_dv(q_skip, gamma, reg);
+      T e_val = e_up[c] * (T(1) - q_skip);
+      T ed_val = ed_up[c] * (T(1) - q_skip) - e_up[c] * dq_skip * (prev_skip - vd + z_next);
+      if (c + w_next <= C) {
+        const T q_pick = Q[table_offset(b, i + 1, c + w_next, n, width)];
+        e_val += e_up[c + w_next] * q_pick;
+        ed_val += ed_up[c + w_next] * q_pick +
+                  e_up[c + w_next] * dq_dv(q_pick, gamma, reg) *
+                      (vd - Vd[table_offset(b, i, c + w_next, n, width)] + z_next);
+      }
+      e_cur[c] = e_val;
+      ed_cur[c] = ed_val;
+      partial += ed_up[c] * q_skip + e_up[c] * (prev_skip - vd + z_next) * dq_skip;
+    }
+    row_sum_post(ctx, partial, slots, i);
+    ctx.sync();
+    if (ctx.tid == 0) out[b * n + i] = row_sum_collect(ctx, slots, i);
+  }
+}
+
 }  // namespace kc

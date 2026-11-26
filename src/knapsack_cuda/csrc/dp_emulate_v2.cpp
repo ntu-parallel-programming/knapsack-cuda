@@ -185,18 +185,23 @@ std::vector<at::Tensor> layer_v2(at::Tensor Q, at::Tensor weights, bool fused, i
                                  bool allow_shared_rows, int64_t warp_width, int64_t shared_limit,
                                  const std::string& schedule) {
   check_tables(Q, weights);
-  TORCH_CHECK(!fused, "the fused layer is not available yet");
   const int64_t batch = Q.size(0), n = Q.size(1) - 1, width = Q.size(2), C = width - 1;
   const EmuOptions opt = options(warp_width, shared_limit, schedule);
-  auto E = at::full_like(Q, kNaN);
+  auto E = fused ? Q.new_empty({0}) : at::full_like(Q, kNaN);
   auto y = at::full({batch, n}, kNaN, Q.options());
   if (batch == 0) return {y, E};
   AT_DISPATCH_FLOATING_TYPES(Q.scalar_type(), "kc_emu_layer_v2", [&] {
     const scalar_t* q = Q.data_ptr<scalar_t>();
     const int64_t* w = weights.data_ptr<int64_t>();
-    scalar_t* e = E.data_ptr<scalar_t>();
+    scalar_t* e = fused ? nullptr : E.data_ptr<scalar_t>();
     scalar_t* yy = y.data_ptr<scalar_t>();
     EmuLaunch<scalar_t> launch(batch, width, 2, static_cast<int>(threads), warp_groups, allow_shared_rows, opt);
+    if (fused) {
+      launch.run([&](const EmuGroupCtx& ctx, scalar_t* slots, scalar_t* rows) {
+        kc::layer_rows_body<EmuGroupCtx, scalar_t, true>(ctx, q, w, n, C, rows, slots, nullptr, yy);
+      });
+      return;
+    }
     launch.run([&](const EmuGroupCtx& ctx, scalar_t* slots, scalar_t* rows) {
       kc::layer_rows_body<EmuGroupCtx, scalar_t, false>(ctx, q, w, n, C, rows, slots, e, yy);
     });
@@ -215,8 +220,7 @@ at::Tensor vjp_v2(at::Tensor Q, at::Tensor E, at::Tensor weights, at::Tensor z, 
                   bool fused, int64_t threads, bool warp_groups, bool allow_shared_rows, int64_t warp_width,
                   int64_t shared_limit, const std::string& schedule) {
   check_tables(Q, weights);
-  TORCH_CHECK(!fused, "the fused vjp is not available yet");
-  TORCH_CHECK(E.sizes() == Q.sizes() && E.is_contiguous() && E.scalar_type() == Q.scalar_type(),
+  TORCH_CHECK(fused || (E.sizes() == Q.sizes() && E.is_contiguous() && E.scalar_type() == Q.scalar_type()),
               "E must match Q (the levels that keep the E table need it)");
   const int64_t batch = Q.size(0), n = Q.size(1) - 1, width = Q.size(2), C = width - 1;
   TORCH_CHECK(z.dim() == 2 && z.size(0) == batch && z.size(1) == n && z.is_contiguous() &&
@@ -226,14 +230,14 @@ at::Tensor vjp_v2(at::Tensor Q, at::Tensor E, at::Tensor weights, at::Tensor z, 
   auto out = at::full({batch, n}, kNaN, Q.options());
   if (batch == 0) return out;
   auto Vd = at::full_like(Q, kNaN);
-  auto Ed = at::full_like(Q, kNaN);
+  auto Ed = fused ? Q.new_empty({0}) : at::full_like(Q, kNaN);
   AT_DISPATCH_FLOATING_TYPES(Q.scalar_type(), "kc_emu_vjp_v2", [&] {
     const scalar_t* q = Q.data_ptr<scalar_t>();
-    const scalar_t* e = E.data_ptr<scalar_t>();
+    const scalar_t* e = fused ? nullptr : E.data_ptr<scalar_t>();
     const int64_t* w = weights.data_ptr<int64_t>();
     const scalar_t* zz = z.data_ptr<scalar_t>();
     scalar_t* vd = Vd.data_ptr<scalar_t>();
-    scalar_t* ed = Ed.data_ptr<scalar_t>();
+    scalar_t* ed = fused ? nullptr : Ed.data_ptr<scalar_t>();
     scalar_t* o = out.data_ptr<scalar_t>();
     const scalar_t g = static_cast<scalar_t>(gamma);
     const int reg = static_cast<int>(regularizer);
@@ -241,6 +245,13 @@ at::Tensor vjp_v2(at::Tensor Q, at::Tensor E, at::Tensor weights, at::Tensor z, 
     forward.run([&](const EmuGroupCtx& ctx, scalar_t*, scalar_t* rows) {
       kc::vdot_rows_body(ctx, q, w, zz, n, C, rows, vd);
     });
+    if (fused) {
+      EmuLaunch<scalar_t> backward(batch, width, 4, static_cast<int>(threads), warp_groups, allow_shared_rows, opt);
+      backward.run([&](const EmuGroupCtx& ctx, scalar_t* slots, scalar_t* rows) {
+        kc::vjp_back_fused_body(ctx, q, vd, w, zz, n, C, g, reg, rows, slots, o);
+      });
+      return;
+    }
     EmuLaunch<scalar_t> backward(batch, width, 2, static_cast<int>(threads), warp_groups, allow_shared_rows, opt);
     backward.run([&](const EmuGroupCtx& ctx, scalar_t*, scalar_t* rows) {
       kc::edot_rows_body(ctx, q, e, vd, w, zz, n, C, g, reg, rows, ed);
@@ -276,11 +287,11 @@ void register_v2(pybind11::module& m) {
         pybind11::arg("regularizer"), pybind11::arg("threads"), pybind11::arg("warp_groups"),
         pybind11::arg("allow_shared_rows"), pybind11::arg("warp_width") = 0,
         pybind11::arg("shared_limit") = kEmuSharedLimit, pybind11::arg("schedule") = "reverse");
-  m.def("layer_v2", &layer_v2, "Algorithm 2, rows in shared memory (emulated)", pybind11::arg("Q"),
+  m.def("layer_v2", &layer_v2, "Algorithm 2, rows in shared memory, optionally fused (emulated)", pybind11::arg("Q"),
         pybind11::arg("weights"), pybind11::arg("fused"), pybind11::arg("threads"), pybind11::arg("warp_groups"),
         pybind11::arg("allow_shared_rows"), pybind11::arg("warp_width") = 0,
         pybind11::arg("shared_limit") = kEmuSharedLimit, pybind11::arg("schedule") = "reverse");
-  m.def("vjp_v2", &vjp_v2, "Algorithm 4, rows in shared memory (emulated)", pybind11::arg("Q"), pybind11::arg("E"),
+  m.def("vjp_v2", &vjp_v2, "Algorithm 4, rows in shared memory, optionally fused (emulated)", pybind11::arg("Q"), pybind11::arg("E"),
         pybind11::arg("weights"), pybind11::arg("z"), pybind11::arg("gamma"), pybind11::arg("regularizer"),
         pybind11::arg("fused"), pybind11::arg("threads"), pybind11::arg("warp_groups"),
         pybind11::arg("allow_shared_rows"), pybind11::arg("warp_width") = 0,
