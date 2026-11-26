@@ -33,7 +33,7 @@ tests/                         correctness tests (pytest)
 | Backend | What it is | Precision | Parallelism |
 |---|---|---|---|
 | `numba_ref` | The official `diff_knapsack.py`, called unchanged ("as published"). | FP64 | Numba `prange`, batch only (nested `prange` loops are serialised by Numba) |
-| `numba_opt` | Same recursions and `-inf` semantics, with integer instead of string dispatch. **Headline CPU baseline** at all threads. | FP32 / FP64 | Over the batch, or over capacities within each DP row. For batches smaller than the thread count, both strategies are timed once per shape and the faster one is used (recorded in `backend_config`) |
+| `numba_opt` | Same recursions and `-inf` semantics, with integer instead of string dispatch. **Headline CPU baseline** at all threads. | FP32 / FP64 | Over the batch, or over capacities within each DP row. For batches smaller than the thread count, both strategies are timed once per shape on a 16-row probe before any measurement, and the faster one is used (recorded in `backend_config`) |
 | `torch_naive` | PyTorch eager: batched tensor ops per DP row, Python loop over items. | FP32 / FP64 | Vectorised over (batch, capacity), with O(n) kernel launches |
 
 Why `numba_opt` exists: the official helpers compare string arguments
@@ -94,7 +94,7 @@ Run it on an otherwise idle machine. Other CPU-heavy processes (including a seco
 or test run) distort the multi-threaded CPU timings considerably. For an overnight run, start it
 inside `tmux` (or with `nohup`), and disable sleep and automatic update restarts on Windows.
 If `nvidia-smi` is available but PyTorch cannot use CUDA, the script stops immediately instead of
-silently benchmarking the CPU.
+silently benchmarking the CPU (unless only CPU backends are selected with `--backends`).
 
 Useful variants (arguments are forwarded to `scripts/run_benchmarks.py`):
 
@@ -108,7 +108,9 @@ uv run python scripts/run_benchmarks.py --help        # all options, without the
 ```
 
 `--resume` keeps existing rows and runs only missing ones, also after a crash that left a
-truncated CSV record. With `--retry STATUS,...` it also re-runs rows with those statuses.
+truncated CSV record. With `--retry STATUS,...` (together with `--resume` or `--backends`) it also
+re-runs rows with those statuses. Results files are only rewritten when rows are dropped, and then
+atomically, so an interrupted restart cannot lose them.
 `--backends NAME,...` without `--resume` replaces only the rows of those backends and keeps
 every other backend's rows, so new backends (e.g. the CUDA extension) are added to an existing
 results directory without re-running the baselines.
@@ -117,7 +119,7 @@ results directory without re-running the baselines.
 
 | Suite | Purpose | Grid |
 |---|---|---|
-| `a` | Training regime (main story) | Knapsack and top-k, regularizers Shannon, Gini and Tsallis, B in {1, 32, 256, 1024, 4096}, n in {10, 25, 50, 100, 250, 500, 1000}. C = floor(2.75 n) for knapsack and k = 10% of n for top-k. The official `numba_ref` runs on B <= 256 and n <= 250 only. |
+| `a` | Training regime (main story) | Knapsack and top-k, regularizers Shannon, Gini and Tsallis, B in {1, 32, 256, 1024, 4096}, n in {10, 25, 50, 100, 250, 500, 1000}. C = floor(2.75 n) for knapsack and k = 10% of n (rounded half up) for top-k. The official `numba_ref` runs on B <= 256 and n <= 250 only. |
 | `b` | Scalability in the capacity | Knapsack with all regularizers, B in {1, 8}, n in {100, 1000}, C from 1e3 to 1e6. Weights are uniform on {1, ..., 4C/n}. |
 | `cpu_scaling` | CPU strong/weak scaling | `numba_opt` (and `numba_ref`) `step` with 1, 2, 4, 8, 12, 16 and 20 threads (capped at the machine). Strong scaling uses B = 256, n = 100 and B = 1, n = 1000, C = 1e5. Weak scaling uses B = 32 x threads. |
 | `quick` | Smoke test | B in {1, 32}, n in {10, 50}, Shannon only. |
@@ -131,11 +133,16 @@ hidden-layer forward and backward pass). gamma = 5 throughout (the paper's value
 * Inputs, and the upstream DP state an op needs, are prepared before timing. Each op is timed in
   isolation on device-resident data. Host-device transfers are excluded for every backend.
   Allocation of the DP tables inside an op is included, as in the official implementation.
-* One untimed warmup call per configuration absorbs Numba JIT compilation and CUDA context
-  start-up. Its overhead is reported separately as `compile_ms`.
+* Configurations run from small to large, with all implementations of one problem back to back, so
+  slow drift (thermals, background load) affects every implementation alike.
+* Before a configuration is measured, each backend gets an untimed per-shape preparation (for
+  `numba_opt`, choosing its parallel strategy). One untimed warmup call per configuration then
+  absorbs Numba JIT compilation and CUDA context start-up. Its overhead is reported separately as
+  `compile_ms`.
 * Each configuration gets at least 5 timed calls and 0.5 s in total, and at most 100 calls. Once a call exceeds 10 s, 3 calls are taken.
   CUDA calls are timed with CUDA events around a synchronised call, CPU calls with `perf_counter_ns`.
-* Guards keep a run bounded: configurations whose estimated memory exceeds 80% of free memory are
+* Guards keep a run bounded: configurations whose estimated memory (DP tables plus a measured
+  per-backend headroom) exceeds 80% of free memory are
   recorded as `oom_predicted`. A call over `--max-call-seconds` (60 s) is recorded as
   `timeout_single` and larger configurations of that series as `skipped_time`.
 * Each row records the max absolute error of the op's output against `numba_opt` FP64
@@ -146,7 +153,8 @@ hidden-layer forward and backward pass). gamma = 5 throughout (the paper's value
 ### Results format
 
 `results/<device-tag>/env.json` holds the hardware and software description (GPU, driver, CUDA,
-CPU model and cores, RAM, WSL flag, package versions, Numba threads and threading layer) and a
+CPU model and cores, P-core count of known hybrid CPUs, RAM, WSL flag, package versions, Numba
+threads and threading layer) and a
 `runs` list with the git commit and options of every run that wrote to the directory. No hostname
 is stored.
 
