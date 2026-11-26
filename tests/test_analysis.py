@@ -198,4 +198,18 @@ def test_backend_colours_do_not_depend_on_call_order():
     importlib.reload(plots)
     second = {name: plots.backend_color(name) for name in ("zz_new_a", "zz_new_b")}
     assert first == second
-    assert plots.backend_color("numba_opt") == plots.PALETTE[0]
+    assert plots.backend_color("cuda_v1") == "#519ced"
+    assert plots.backend_color("numba_opt") == "#f47230"
+    assert plots.backend_color("torch_naive") == "#00b894"
+    assert plots.backend_color("numba_ref") == "#f2a600"
+    order = plots._variant_order(["numba_ref/cpu/float64/1T", "torch_naive/cuda/float32", "cuda_v1/cuda/float32",
+                                  "numba_opt/cpu/float64/4T"])  # fmt: skip
+    assert [v.split("/")[0] for v in order] == ["cuda_v1", "numba_opt", "torch_naive", "numba_ref"]
+
+
+def test_summary_table_with_custom_baseline(loaded):
+    df, _ = loaded
+    table = plots.summary_table(df, "mini", baseline="numba_ref/cpu/float64/1T")
+    assert len(table) > 0
+    assert any(v.startswith("numba_opt") for v in table["variant"])
+    assert not any(v.startswith("numba_ref FP64 (1 thread)") for v in table["variant"])
