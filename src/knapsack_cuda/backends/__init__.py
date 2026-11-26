@@ -1,0 +1,58 @@
+"""Backend registry."""
+
+from __future__ import annotations
+
+from knapsack_cuda.backends.base import (
+    DTYPES,
+    OPS,
+    REGULARIZERS,
+    Backend,
+    BackendUnavailable,
+    DPState,
+    Inputs,
+)
+
+BACKEND_NAMES = ("numba_ref", "numba_opt", "torch_naive")
+# Backends that run on the GPU when one is available.
+GPU_BACKENDS = ("torch_naive",)
+
+
+def get_backend(
+    name: str,
+    *,
+    device: str = "cpu",
+    dtype: str = "float64",
+    threads: int | None = None,
+    **options,
+) -> Backend:
+    """Instantiate a backend, raising ``BackendUnavailable`` with a reason.
+
+    ``options`` are backend-specific (e.g. ``parallel`` for ``numba_opt``).
+    """
+    if name == "numba_ref":
+        from knapsack_cuda.backends.numba_ref import NumbaRefBackend
+
+        return NumbaRefBackend(device=device, dtype=dtype, threads=threads, **options)
+    if name == "numba_opt":
+        from knapsack_cuda.backends.numba_opt import NumbaOptBackend
+
+        return NumbaOptBackend(device=device, dtype=dtype, threads=threads, **options)
+    if name == "torch_naive":
+        from knapsack_cuda.backends.torch_naive import TorchNaiveBackend
+
+        return TorchNaiveBackend(device=device, dtype=dtype, threads=threads, **options)
+    raise BackendUnavailable(f"unknown backend {name!r}; choose from {BACKEND_NAMES}")
+
+
+__all__ = [
+    "BACKEND_NAMES",
+    "GPU_BACKENDS",
+    "DTYPES",
+    "OPS",
+    "REGULARIZERS",
+    "Backend",
+    "BackendUnavailable",
+    "DPState",
+    "Inputs",
+    "get_backend",
+]
