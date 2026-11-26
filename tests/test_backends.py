@@ -27,6 +27,12 @@ VARIANTS = [
     ("torch_naive", "cpu", "float32", None),
     ("torch_naive", "cuda", "float64", None),
     ("torch_naive", "cuda", "float32", None),
+    ("cuda_v1", "cuda", "float64", None),
+    ("cuda_v1", "cuda", "float32", None),
+    ("cuda_v1_emu", "cpu", "float64", 1),
+    ("cuda_v1_emu", "cpu", "float64", 4),
+    ("cuda_v1_emu", "cpu", "float32", 1),
+    ("cuda_v1_emu", "cpu", "float32", 4),
 ]
 
 
@@ -328,3 +334,55 @@ def test_numba_opt_tuning_ignores_first_call_overhead(monkeypatch):
     backend = get_backend("numba_opt", dtype="float64", threads=None)
     backend.value(backend.prepare(p), "shannon", GAMMA)
     assert backend.describe("value") == "parallel=capacity"
+
+
+# ----------------------------------------------------------------------------
+# GPU-only coverage for launch shapes the small problems above never reach.
+# They run in `pytest -m cuda` (and therefore in scripts/gpu_smoke.sh).
+# ----------------------------------------------------------------------------
+
+
+def _cuda_v1_or_skip(dtype="float64", **options):
+    try:
+        return get_backend("cuda_v1", device="cuda", dtype=dtype, **options)
+    except BackendUnavailable as exc:
+        pytest.skip(str(exc))
+
+
+def _compare_with_numba_opt(backend, p, regularizer, rel):
+    ref = get_backend("numba_opt", dtype="float64")
+    ref_state = ref.layer(ref.value(ref.prepare(p), regularizer, GAMMA))
+    z = np.random.default_rng(8).standard_normal(p.theta.shape)
+    ref_vjp = ref.vjp(ref_state, z)
+    state = backend.layer(backend.value(backend.prepare(p), regularizer, GAMMA))
+    vjp = backend.to_numpy(backend.vjp(state, backend.to_device(z)))
+    for got, want in ((backend.to_numpy(state.v_final), ref_state.v_final), (backend.to_numpy(state.y), ref_state.y), (vjp, ref_vjp)):
+        np.testing.assert_allclose(got, want, rtol=0, atol=rel * max(1.0, float(np.abs(want).max())))
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+@pytest.mark.parametrize("regularizer", ["shannon", "tsallis"])
+def test_cuda_v1_wide_rows_match_numba_opt(dtype, regularizer):
+    """Width 2751: 1024-thread blocks, each thread handling several columns (suite A n=1000)."""
+    backend = _cuda_v1_or_skip(dtype)
+    _compare_with_numba_opt(backend, make_knapsack(batch=2, n=1000, seed=11), regularizer, 1e-9 if dtype == "float64" else 5e-3)
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("problem_key", list(PROBLEMS))
+def test_cuda_v1_threads_per_block_32(problem_key):
+    """32 threads for widths 34 and 61: every thread loops over two columns."""
+    backend = _cuda_v1_or_skip(threads_per_block=32)
+    _compare_with_numba_opt(backend, PROBLEMS[problem_key](), "gini", 1e-9)
+
+
+@pytest.mark.cuda
+def test_cuda_v1_long_fp64_launch():
+    """A single multi-second FP64 launch (suite B scale): watchdog and long-kernel behaviour."""
+    backend = _cuda_v1_or_skip("float64")
+    p = make_large_capacity(batch=1, n=1000, capacity=100_000, seed=12)
+    ref = get_backend("numba_opt", dtype="float64")
+    want = ref.value(ref.prepare(p), "shannon", GAMMA).v_final
+    got = backend.to_numpy(backend.value(backend.prepare(p), "shannon", GAMMA).v_final)
+    np.testing.assert_allclose(got, want, rtol=1e-9)

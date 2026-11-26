@@ -13,7 +13,7 @@ from knapsack_cuda.bench.runner import CSV_COLUMNS, run_cases
 from knapsack_cuda.bench.suites import Case, Variant, build_suite
 from knapsack_cuda.problems import case_seed, knapsack_capacity
 
-FAST = ["--min-total-seconds", "0"]
+FAST = ["--min-total-seconds", "0", "--single-process"]
 
 
 def read_rows(path):
@@ -151,6 +151,14 @@ def test_build_suite_grids():
     b = build_suite("b", gpu_device="cuda", max_threads=20)
     assert {c.capacity for c in b} == {1_000, 3_000, 10_000, 30_000, 100_000, 300_000, 1_000_000}
     assert {c.batch for c in b} == {1, 8} and {c.n for c in b} == {100, 1000}
+
+    cuda_variants = {(c.variant.backend, c.variant.dtype) for c in cases if c.variant.backend == "cuda_v1"}
+    assert cuda_variants == {("cuda_v1", "float32"), ("cuda_v1", "float64")}
+    assert {c.variant.device for c in cases if c.variant.backend == "cuda_v1"} == {"cuda"}
+    assert any(c.variant.backend == "cuda_v1" for c in build_suite("b", gpu_device="cuda", max_threads=20))
+    assert any(c.variant.backend == "cuda_v1" for c in build_suite("quick", gpu_device="cuda", max_threads=20))
+    for name in ("quick", "a", "b"):
+        assert not any(c.variant.backend == "cuda_v1" for c in build_suite(name, gpu_device="cpu", max_threads=20))
 
     scaling = build_suite("cpu_scaling", gpu_device="cuda", max_threads=4)
     assert {c.variant.threads for c in scaling} == {1, 2, 4}
@@ -413,3 +421,161 @@ def test_p_core_count_detection():
     assert p_core_count("Intel(R) Core(TM) Ultra 7 265K") == 8
     assert p_core_count("AMD Ryzen 9 7950X 16-Core Processor") is None
     assert p_core_count(None) is None
+
+
+def _fake_children(monkeypatch, codes):
+    import subprocess as sp
+
+    from knapsack_cuda.bench import cli as cli_module
+
+    calls = []
+
+    def fake_run(cmd, *args, **kwargs):
+        calls.append(cmd)
+        return sp.CompletedProcess(cmd, codes[len(calls) - 1])
+
+    monkeypatch.setattr(cli_module.subprocess, "run", fake_run)
+    return calls
+
+
+def test_default_run_uses_two_processes(tmp_path, monkeypatch):
+    calls = _fake_children(monkeypatch, [0, 0])
+    argv = ["--suite", "quick", "--device", "cpu", "--out", str(tmp_path), "--tag", "t"]
+    assert cli.main(argv) == 0
+    assert len(calls) == 2
+    for cmd, group in zip(calls, ("numba_ref,numba_opt,torch_naive", "cuda_v1")):
+        assert cmd[1:3] == ["-m", "knapsack_cuda.bench.cli"]
+        assert cmd[3 : 3 + len(argv)] == argv
+        assert cmd[-3:] == ["--backends", group, "--single-process"]
+    assert not (tmp_path / "t").exists()  # the parent itself runs nothing
+
+
+def test_child_failure_is_returned(tmp_path, monkeypatch):
+    calls = _fake_children(monkeypatch, [3, 0])
+    assert cli.main(["--suite", "quick", "--device", "cpu", "--out", str(tmp_path)]) == 3
+    assert len(calls) == 2  # our CUDA backends still run after a baseline failure
+
+
+def test_context_loss_writes_the_row_and_stops(tmp_path, monkeypatch):
+    from knapsack_cuda.bench import runner
+
+    def factory(inner):
+        def value(inputs, regularizer, gamma):
+            raise RuntimeError("CUDA error: an illegal memory access was encountered")
+
+        return _WrappedBackend(inner, value=value)
+
+    _patch_backend(monkeypatch, factory)
+    monkeypatch.setattr(runner, "_device_alive", lambda device: False)
+    out = tmp_path / "x.csv"
+    cases = small_cases(sizes=((1, 10), (4, 10)), variant=Variant("numba_opt", "cpu", "float64", 1))
+    with pytest.raises(runner.CudaContextLost):
+        run_cases(cases, out, resume=False, max_call_s=60, mem_fraction=0.8, min_total_s=0.0, run_id="r", log=lambda *_: None)
+    rows = read_rows(out)
+    assert len(rows) == 1 and rows[0]["status"] == "error" and "illegal memory access" in rows[0]["error"]
+
+
+def test_release_failure_does_not_lose_the_row(tmp_path, monkeypatch):
+    from knapsack_cuda.bench import runner
+
+    def factory(inner):
+        def layer(state):
+            raise RuntimeError("boom")
+
+        return _WrappedBackend(inner, layer=layer)
+
+    def broken_release(device):
+        raise RuntimeError("CUDA error: unspecified launch failure")
+
+    _patch_backend(monkeypatch, factory)
+    monkeypatch.setattr(runner, "_release_device_memory", broken_release)
+    out = tmp_path / "x.csv"
+    variant = Variant("numba_opt", "cpu", "float64", 1)
+    cases = [c for op in ("value", "layer") for c in small_cases(op, sizes=((1, 10),), variant=variant)]
+    run_cases(cases, out, resume=False, max_call_s=60, mem_fraction=0.8, min_total_s=0.0, run_id="r", log=lambda *_: None)
+    assert [r["status"] for r in read_rows(out)] == ["ok", "error"]
+
+
+def test_cuda_group_relaunches_after_context_loss(tmp_path, monkeypatch):
+    from knapsack_cuda.bench.cli import EXIT_CONTEXT_LOST
+
+    calls = _fake_children(monkeypatch, [0, EXIT_CONTEXT_LOST, EXIT_CONTEXT_LOST, 0])
+    assert cli.main(["--suite", "quick", "--device", "cpu", "--out", str(tmp_path)]) == 0
+    assert len(calls) == 4
+    assert "--resume" not in calls[1] and all("--resume" in c for c in calls[2:])
+    assert all("cuda_v1" in c for c in calls[1:])
+
+
+def test_context_loss_exit_code(tmp_path, monkeypatch):
+    from knapsack_cuda.bench import cli as cli_module
+    from knapsack_cuda.bench import runner
+
+    def lost(*args, **kwargs):
+        raise runner.CudaContextLost("illegal memory access")
+
+    monkeypatch.setattr(cli_module, "run", lost)
+    assert cli.main(["--suite", "quick", "--device", "cpu", "--out", str(tmp_path), "--single-process"]) == cli_module.EXIT_CONTEXT_LOST
+
+
+def test_relaunch_drops_retry(tmp_path, monkeypatch):
+    """A relaunch must not retry (and re-run) the error row its predecessor just wrote."""
+    from knapsack_cuda.bench.cli import EXIT_CONTEXT_LOST
+
+    calls = _fake_children(monkeypatch, [0, EXIT_CONTEXT_LOST, 0])
+    argv = ["--suite", "quick", "--device", "cpu", "--out", str(tmp_path), "--resume", "--retry", "error"]
+    assert cli.main(argv) == 0
+    assert "--retry" in calls[1]
+    assert "--retry" not in calls[2] and "--resume" in calls[2]
+
+
+def test_relaunch_budget_allows_many_faulting_series(tmp_path, monkeypatch):
+    from knapsack_cuda.bench.cli import EXIT_CONTEXT_LOST
+
+    codes = [0] + [EXIT_CONTEXT_LOST] * 40 + [0]
+    calls = _fake_children(monkeypatch, codes)
+    assert cli.main(["--suite", "quick", "--device", "cpu", "--out", str(tmp_path)]) == 0
+    assert len(calls) == len(codes)
+
+
+def test_resume_skips_what_depends_on_a_faulted_row(tmp_path, monkeypatch):
+    """After a lost context, the resumed run must not re-trigger the fault via dependent ops or larger sizes."""
+    from knapsack_cuda.bench import runner
+
+    variant = Variant("numba_opt", "cpu", "float64", 1)
+    ops = ("value", "layer", "sample", "vjp", "step")
+    cases = [c for size in ((1, 10), (4, 10)) for op in ops for c in small_cases(op, sizes=(size,), variant=variant)]
+    out = tmp_path / "x.csv"
+    kwargs = dict(max_call_s=60, mem_fraction=0.8, min_total_s=0.0, run_id="r", log=lambda *_: None)
+
+    def factory(inner):
+        def value(inputs, regularizer, gamma):
+            raise RuntimeError("CUDA error: an illegal memory access was encountered")
+
+        return _WrappedBackend(inner, value=value)
+
+    with monkeypatch.context() as m:
+        _patch_backend(m, factory)
+        m.setattr(runner, "_device_alive", lambda device: False)
+        with pytest.raises(runner.CudaContextLost):
+            run_cases(cases, out, resume=False, **kwargs)
+    first = read_rows(out)
+    assert len(first) == 1 and first[0]["error"].startswith("CUDA context lost")
+
+    run_cases(cases, out, resume=True, **kwargs)  # healthy backend now
+    rows = {(r["op"], r["batch"]): r["status"] for r in read_rows(out)}
+    assert rows[("value", "1")] == "error"
+    for op in ("layer", "sample", "vjp", "step"):
+        assert rows[(op, "1")] == "skipped_fault", op
+    assert rows[("value", "4")] == "skipped_fault"  # larger size of the faulted series
+
+
+def test_context_loss_found_after_a_group_is_not_blamed_on_the_next(tmp_path, monkeypatch):
+    from knapsack_cuda.bench import runner
+
+    monkeypatch.setattr(runner, "_device_alive", lambda device: False)
+    out = tmp_path / "x.csv"
+    cases = small_cases(sizes=((1, 10), (4, 10)), variant=Variant("numba_opt", "cpu", "float64", 1))
+    with pytest.raises(runner.CudaContextLost):
+        run_cases(cases, out, resume=False, max_call_s=60, mem_fraction=0.8, min_total_s=0.0, run_id="r", log=lambda *_: None)
+    rows = read_rows(out)
+    assert [(r["batch"], r["status"]) for r in rows] == [("1", "ok")]

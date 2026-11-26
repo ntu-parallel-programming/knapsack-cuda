@@ -19,8 +19,12 @@ src/knapsack_cuda/
     numba_ref.py               official code "as published"
     numba_opt.py               fixed CPU baseline (headline denominator)
     torch_naive.py             PyTorch eager framework baseline (CPU / CUDA)
+    cuda_v1.py                 our CUDA kernels (and their CPU emulation for tests)
+  csrc/                        CUDA / C++ sources of the kernels (shared kernel bodies)
+  layers.py                    differentiable layer (torch.autograd.Function)
   bench/                       timing, guards, suites, runner, CLI
   analysis/                    loading results and drawing figures
+scripts/gpu_smoke.sh           five-minute GPU check before the overnight run
 scripts/run_benchmarks.sh      one-command benchmark run
 scripts/run_benchmarks.py      benchmark CLI
 notebooks/evaluation.ipynb     figures from results/
@@ -47,6 +51,44 @@ denominator would inflate every speedup, so `numba_opt` is the headline baseline
 All backends are tested against the official code, which is in turn tested against
 brute-force enumeration (`tests/`).
 
+## Our CUDA kernels
+
+`cuda_v1` is the first version of our own kernels for Algorithms 1 to 4:
+
+* one thread block per batch instance, threads striding over the capacity dimension and one
+  `__syncthreads()` per DP row, so the whole DP of an algorithm is a single kernel launch instead of
+  O(n) framework kernels,
+* all DP tables in global memory (64-bit offsets), FP32 and FP64,
+* the row sums of Algorithm 2 and of the VJP as block reductions, and one thread per sample for
+  Algorithm 3.
+
+Later versions (shared-memory rows, fewer tables, fusion, multi-block instances) are added as
+further backends (`cuda_v2`, ...), so the notebook shows each optimisation step.
+
+The extension is compiled on first use with `torch.utils.cpp_extension` (cached in
+`~/.cache/torch_extensions`). It needs `nvcc` from a CUDA Toolkit whose major version matches
+PyTorch's CUDA (see Setup) and `ninja` (installed by `uv sync`). The architecture of the current
+GPU is detected automatically. Set `TORCH_CUDA_ARCH_LIST="8.9"` to force sm_89.
+
+For use in a model:
+
+```python
+from knapsack_cuda.layers import knapsack_layer
+
+y = knapsack_layer(theta, weights, capacity, gamma=1.0, regularizer="tsallis")  # (B, n), differentiable
+```
+
+On CUDA tensors this runs `cuda_v1`, on CPU tensors `torch_naive`.
+
+### Verification without a GPU
+
+The kernel bodies (`csrc/dp_bodies.h`) are written once against a small block context, and the
+same source also runs on the CPU: the emulator executes every block with several OS threads and
+a barrier that reports divergent `__syncthreads()` instead of hanging. The test suite runs every
+backend test on this emulation (`cuda_v1_emu`) and compiles all kernels and the extension sources
+with `nvcc` for sm_89 when `nvcc` is installed. What only a GPU can show (real launches, timing,
+memory, device numerics) is covered by `scripts/gpu_smoke.sh` and the CUDA tests.
+
 ## Setup on the RTX 4090 machine (Windows + WSL2)
 
 1. Install the latest NVIDIA **Windows** driver. Do not install a Linux display driver inside WSL.
@@ -54,11 +96,15 @@ brute-force enumeration (`tests/`).
 2. In Ubuntu (WSL2), install the CUDA Toolkit from NVIDIA's **WSL-Ubuntu** repository.
    Its major version must match the PyTorch extra:
    12.x for `cu126` (default), or 13.x for `cu130` (requires driver >= 580).
-   The toolkit (`nvcc`) is needed for the upcoming CUDA extension. The baselines only need the driver.
+   The toolkit (`nvcc`) is needed to build our CUDA kernels. The baselines only need the driver.
 3. In the NVIDIA Control Panel on Windows, set *Manage 3D settings > CUDA - Sysmem Fallback Policy*
    to *Prefer No Sysmem Fallback*. Otherwise the driver may silently move GPU allocations to host
    memory when the GPU is full, which produces very slow timings instead of an out-of-memory error.
    The runner also marks rows whose peak GPU memory exceeds the device memory as `oom`.
+   GPU work in WSL2 goes through the Windows display driver. If a long single kernel fails with
+   "the launch timed out and was terminated", raise the Windows TDR delay (registry value `TdrDelay`
+   under `HKLM\System\CurrentControlSet\Control\GraphicsDrivers`, e.g. 60 seconds) and reboot.
+   `scripts/gpu_smoke.sh` includes a multi-second FP64 launch to reveal this early.
 4. Give WSL2 enough memory. By default it gets 50% of host RAM (16 GB of 32 GB). Create
    `%UserProfile%\.wslconfig` on Windows:
    ```ini
@@ -80,13 +126,33 @@ Work inside the WSL file system (e.g. `~/knapsack-cuda`), not under `/mnt/c`, fo
 
 ## Running the benchmarks
 
+First, on a new machine or after pulling new kernels, run the GPU smoke check (about five minutes):
+
+```bash
+bash scripts/gpu_smoke.sh
+```
+
+It builds the CUDA extension, runs every GPU test and the quick suite on the GPU (results in the
+ignored `results/_smoke/`) and ends with a summary. If it reports a failure, paste the whole output
+back before starting the long run. Things only this check can verify: the extension builds with
+your toolkit, the kernels launch (including 1024-thread blocks, threads handling several columns
+and a multi-second FP64 launch), their results match the reference on the device, CUDA timing and
+peak memory are recorded, and no kernel faults.
+
+Then the full run:
+
 ```bash
 bash scripts/run_benchmarks.sh
 ```
 
 This syncs the environment (`TORCH_EXTRA`, default `cu126`), prints `nvidia-smi`, runs the
 whole test suite as a correctness gate (including the CUDA tests) and then runs all suites
-(`a`, `b`, `cpu_scaling`). There is no overall time limit. Expect several hours, so an
+(`a`, `b`, `cpu_scaling`). The baselines and our CUDA kernels run in two separate processes, so a
+crash in our kernels cannot affect the baseline rows (`--single-process` turns this off). If a
+kernel fault breaks the CUDA context, the failing configuration is recorded as `error` and the CUDA
+process is restarted with `--resume`, so the remaining configurations still run. The restarted
+process records the ops that depend on the failing one and the larger sizes of its series as
+`skipped_fault` instead of running them again. There is no overall time limit. Expect several hours, so an
 overnight run is the intended use. Results go to `results/<device-tag>/` (e.g.
 `results/rtx4090/`). Commit that directory afterwards.
 
@@ -109,7 +175,8 @@ uv run python scripts/run_benchmarks.py --help        # all options, without the
 
 `--resume` keeps existing rows and runs only missing ones, also after a crash that left a
 truncated CSV record. With `--retry STATUS,...` (together with `--resume` or `--backends`) it also
-re-runs rows with those statuses. Results files are only rewritten when rows are dropped, and then
+re-runs rows with those statuses (after fixing a kernel fault, `--retry error,skipped_fault` re-runs
+the faulting rows and everything skipped because of them). Results files are only rewritten when rows are dropped, and then
 atomically, so an interrupted restart cannot lose them.
 `--backends NAME,...` without `--resume` replaces only the rows of those backends and keeps
 every other backend's rows, so new backends (e.g. the CUDA extension) are added to an existing
@@ -144,7 +211,9 @@ hidden-layer forward and backward pass). gamma = 5 throughout (the paper's value
 * Guards keep a run bounded: configurations whose estimated memory (DP tables plus a measured
   per-backend headroom) exceeds 80% of free memory are
   recorded as `oom_predicted`. A call over `--max-call-seconds` (60 s) is recorded as
-  `timeout_single` and larger configurations of that series as `skipped_time`.
+  `timeout_single` and larger configurations of that series as `skipped_time`. After a kernel
+  fault, the ops that depend on the failing one and larger configurations of its series are
+  recorded as `skipped_fault`.
 * Each row records the max absolute error of the op's output against `numba_opt` FP64
   (`max_abs_err_*`, empty when the reference would be too large).
 * Speedups are computed only on configurations that both implementations measured. Nothing is
@@ -164,7 +233,7 @@ is stored.
 |---|---|
 | `suite, backend, device, dtype, threads` | what ran (`threads` empty for GPU backends) |
 | `constraint, regularizer, op, batch, n, capacity, num_samples, gamma, seed` | the case |
-| `status` | `ok`, `timeout_single`, `skipped_time`, `oom_predicted`, `oom`, `unavailable` or `error` (details in `error`) |
+| `status` | `ok`, `timeout_single`, `skipped_time`, `oom_predicted`, `oom`, `unavailable`, `error` or `skipped_fault` (details in `error`) |
 | `repeats, median_ms, p10_ms, p90_ms, mean_ms, std_ms` | timing statistics over the timed calls |
 | `compile_ms` | first-call overhead (JIT / warmup) |
 | `est_table_bytes` | estimated peak memory of the op (backend-specific model, checked against measurements in `tests/test_memory_model.py`) |
@@ -193,7 +262,10 @@ uv run jupyter nbconvert --to notebook --execute notebooks/evaluation.ipynb --ou
 uv run pytest
 ```
 
-CUDA tests are marked `cuda` and are skipped automatically without a GPU.
+CUDA tests are marked `cuda` and are skipped automatically without a GPU. The `nvcc` compile checks
+are skipped when `nvcc` is not installed. Set `CUDAHOSTCXX` if your `nvcc` needs an older host
+compiler (e.g. `CUDAHOSTCXX=g++-12` for CUDA 12.0) and `KC_STRICT_WARNINGS=1` to treat kernel
+warnings as errors.
 
 ## License and attribution
 

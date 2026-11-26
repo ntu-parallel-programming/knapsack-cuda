@@ -12,9 +12,12 @@ from knapsack_cuda.backends.base import (
     Inputs,
 )
 
-BACKEND_NAMES = ("numba_ref", "numba_opt", "torch_naive")
+BACKEND_NAMES = ("numba_ref", "numba_opt", "torch_naive", "cuda_v1")
 # Backends that run on the GPU when one is available.
-GPU_BACKENDS = ("torch_naive",)
+GPU_BACKENDS = ("torch_naive", "cuda_v1")
+# The reference implementations, and our own CUDA kernels (one per optimisation step).
+BASELINE_BACKENDS = ("numba_ref", "numba_opt", "torch_naive")
+CUDA_BACKENDS = ("cuda_v1",)
 
 
 def get_backend(
@@ -37,6 +40,15 @@ def get_backend(
         from knapsack_cuda.backends.numba_opt import NumbaOptBackend
 
         return NumbaOptBackend(device=device, dtype=dtype, threads=threads, **options)
+    if name == "cuda_v1":
+        from knapsack_cuda.backends.cuda_v1 import CudaV1Backend
+
+        return CudaV1Backend(device=device, dtype=dtype, threads=threads, **options)
+    if name == "cuda_v1_emu":
+        # Test-only: the CUDA kernel bodies emulated on the CPU (not in BACKEND_NAMES).
+        from knapsack_cuda.backends.cuda_v1 import EmulatedCudaV1Backend
+
+        return EmulatedCudaV1Backend(device=device, dtype=dtype, threads=threads, **options)
     if name == "torch_naive":
         from knapsack_cuda.backends.torch_naive import TorchNaiveBackend
 
@@ -46,6 +58,8 @@ def get_backend(
 
 __all__ = [
     "BACKEND_NAMES",
+    "BASELINE_BACKENDS",
+    "CUDA_BACKENDS",
     "GPU_BACKENDS",
     "DTYPES",
     "OPS",

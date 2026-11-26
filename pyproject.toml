@@ -7,6 +7,7 @@ requires-python = ">=3.12,<3.14"
 dependencies = [
     "numpy>=2.3",
     "numba>=0.68",
+    "ninja>=1.11",
 ]
 
 [project.optional-dependencies]
@@ -65,4 +66,5 @@ explicit = true
 testpaths = ["tests"]
 markers = [
     "cuda: requires a CUDA-capable GPU (skipped otherwise)",
+    "nvcc: compiles the CUDA sources with nvcc (skipped without nvcc)",
 ]

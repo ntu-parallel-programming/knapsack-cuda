@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from knapsack_cuda.backends import CUDA_BACKENDS
 from knapsack_cuda.problems import case_seed, knapsack_capacity, topk_k
 
 SUITES = ("quick", "a", "b", "cpu_scaling")
@@ -151,6 +152,13 @@ def _dedupe(cases: list[Case]) -> list[Case]:
     return out
 
 
+def _cuda_variants(gpu_device: str) -> list[Variant]:
+    """Our CUDA kernels, only when the benchmark targets a GPU."""
+    if gpu_device != "cuda":
+        return []
+    return [Variant(b, "cuda", dt, None) for b in CUDA_BACKENDS for dt in ("float32", "float64")]
+
+
 def _main_variants(gpu_device: str, max_threads: int) -> list[Variant]:
     return [
         Variant("numba_opt", "cpu", "float64", max_threads),
@@ -158,6 +166,7 @@ def _main_variants(gpu_device: str, max_threads: int) -> list[Variant]:
         Variant("numba_opt", "cpu", "float64", 1),
         Variant("torch_naive", gpu_device, "float32", None),
         Variant("torch_naive", gpu_device, "float64", None),
+        *_cuda_variants(gpu_device),
     ]
 
 
@@ -168,6 +177,7 @@ def build_suite(name: str, *, gpu_device: str, max_threads: int) -> list[Case]:
             Variant("numba_ref", "cpu", "float64", 1),
             Variant("numba_opt", "cpu", "float64", max_threads),
             Variant("torch_naive", gpu_device, "float32", None),
+            *[v for v in _cuda_variants(gpu_device) if v.dtype == "float32"],
         ]
         cases = _cases("quick", variants, CONSTRAINTS, ("shannon",), _training_shapes((1, 32), (10, 50)))
     elif name == "a":

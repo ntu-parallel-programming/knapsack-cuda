@@ -24,12 +24,17 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
 from knapsack_cuda.analysis.load import headline_baseline, ok_rows, speedup
-from knapsack_cuda.backends import BACKEND_NAMES
+from knapsack_cuda.backends import BACKEND_NAMES, CUDA_BACKENDS
 
 # Categorical slots of the validated reference palette (light surface).
 PALETTE = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
-BACKEND_ORDER = ["numba_opt", "torch_naive", "numba_ref"]
-# Fixed slot order: the baselines first, then every other registered backend.
+# Our CUDA kernels: one blue ramp, later optimisation steps darker.
+CUDA_RAMP = ["#519ced", "#2370cd", "#0f4a96"]
+# Baselines: fixed categorical hues.
+BASELINE_COLORS = {"numba_opt": "#f47230", "torch_naive": "#00b894", "numba_ref": "#f2a600"}
+# Remaining categorical slots for anything else (hashed, so independent of drawing order).
+OTHER_COLORS = ["#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
+BACKEND_ORDER = [*CUDA_BACKENDS, *BASELINE_COLORS]
 _KNOWN_BACKENDS = BACKEND_ORDER + [b for b in BACKEND_NAMES if b not in BACKEND_ORDER]
 REGULARIZER_COLORS = {"gini": PALETTE[5], "tsallis": PALETTE[6]}
 OP_NAMES = {"value": "Value", "layer": "Layer", "sample": "Sampling", "vjp": "VJP", "step": "Step"}
@@ -89,16 +94,19 @@ apply_style()
 
 
 def _backend_slot(backend: str) -> int:
-    """Registered backends keep their registry order; unregistered ones hash to a remaining slot."""
+    """Legend rank: our CUDA kernels, then the baselines, then everything else."""
     if backend in _KNOWN_BACKENDS:
         return _KNOWN_BACKENDS.index(backend)
-    free = max(1, len(PALETTE) - len(_KNOWN_BACKENDS))
-    return len(_KNOWN_BACKENDS) + zlib.crc32(backend.encode()) % free
+    return len(_KNOWN_BACKENDS) + zlib.crc32(backend.encode()) % len(OTHER_COLORS)
 
 
 def backend_color(backend: str) -> str:
     """Fixed colour per backend, independent of drawing order."""
-    return PALETTE[_backend_slot(backend) % len(PALETTE)]
+    if backend in CUDA_BACKENDS:
+        return CUDA_RAMP[CUDA_BACKENDS.index(backend) % len(CUDA_RAMP)]
+    if backend in BASELINE_COLORS:
+        return BASELINE_COLORS[backend]
+    return OTHER_COLORS[zlib.crc32(backend.encode()) % len(OTHER_COLORS)]
 
 
 def _parse(variant: str) -> tuple[str, str, str, int | None]:
@@ -559,10 +567,10 @@ def fig_cpu_scaling(df, tag, env=None, *, suite="cpu_scaling", op="step"):
 # ----------------------------------------------------------------------------
 
 
-def summary_table(df, tag, *, op="step", suites=("a", "b")) -> pd.DataFrame:
-    """Best and median speedup of each variant over the headline baseline."""
+def summary_table(df, tag, *, op="step", suites=("a", "b"), baseline: str | None = None) -> pd.DataFrame:
+    """Best and median speedup of each variant over ``baseline`` (default: the headline CPU baseline)."""
     columns = ["suite", "variant", "configs", "max_speedup", "median_speedup", "best_config"]
-    baseline = headline_baseline(df, tag) if not df.empty else None
+    baseline = baseline or (headline_baseline(df, tag) if not df.empty else None)
     if baseline is None:
         return pd.DataFrame(columns=columns)
     out = []
