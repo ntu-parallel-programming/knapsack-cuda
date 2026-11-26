@@ -176,11 +176,10 @@ def _fmt_ms(value: float) -> str:
 
 
 def _fmt_speedup(value: float) -> str:
+    """Two significant digits below 10, whole numbers above."""
     if value >= 10:
         return f"{value:.0f}"
-    if value >= 1:
-        return f"{value:.1f}"
-    return f"{value:.2f}"
+    return f"{value:.2g}"
 
 
 # ----------------------------------------------------------------------------
@@ -444,7 +443,7 @@ def fig_capacity_scaling(df, tag, env=None, *, suite="b", op="step", regularizer
     items = sorted(all_rows["n"].unique())
     fig, axes = plt.subplots(1, len(items) + 1, figsize=(3.1 * (len(items) + 1), 3.3), squeeze=False, layout="constrained")
     variants = _variant_order(all_rows["variant"])
-    failed_handle = Line2D([], [], color=MUTED, marker="x", linestyle="none", label="Not measured (memory or time limit)")
+    failed_handle = Line2D([], [], color=MUTED, marker="x", linestyle="none", label="Not measured")
     any_failed = bool((all_rows["status"] != "ok").any())
     for ax, n in zip(axes[0], items):
         panel = ok[ok["n"] == n]
@@ -479,9 +478,11 @@ def fig_capacity_scaling(df, tag, env=None, *, suite="b", op="step", regularizer
     if limits and ax_m.lines:
         low, high = ax_m.get_ylim()
         ax_m.set_ylim(low, max(high, max(v for v, _ in limits) * 3))
-        for value, label in limits:
+        # Label the lower limit below its line and the upper one above, so close limits stay legible.
+        for k, (value, label) in enumerate(sorted(limits)):
+            below = k == 0 and len(limits) > 1
             ax_m.axhline(value, color=TEXT, linewidth=0.9, linestyle=":")
-            ax_m.text(ax_m.get_xlim()[1], value, f"{label} ", ha="right", va="bottom", fontsize=7, color=TEXT)
+            ax_m.text(ax_m.get_xlim()[1], value, f"{label} ", ha="right", va="top" if below else "bottom", fontsize=7, color=TEXT)
     ax_m.set_xlabel("Capacity C")
     ax_m.set_ylabel("Estimated DP table size (GiB)")
     ax_m.set_title(f"DP table memory ({OP_NAMES[op]})")

@@ -131,3 +131,34 @@ def test_save_figure(tmp_path, loaded):
     plots.save_figure(fig, "step_vs_n", tmp_path)
     assert (tmp_path / "step_vs_n.pdf").stat().st_size > 0
     assert (tmp_path / "step_vs_n.png").stat().st_size > 0
+
+
+def test_speedup_labels_keep_two_significant_digits():
+    assert plots._fmt_speedup(0.0042) == "0.0042"
+    assert plots._fmt_speedup(0.46) == "0.46"
+    assert plots._fmt_speedup(3.14) == "3.1"
+    assert plots._fmt_speedup(578.2) == "578"
+
+
+def test_memory_limit_labels_do_not_overlap(loaded):
+    df, envs = loaded
+    env = dict(envs["mini"], gpu_memory_bytes=24 * 2**30, ram_bytes=28 * 2**30)
+    fig = plots.fig_capacity_scaling(df, "mini", env=env)
+    texts = {t.get_text().strip(): t for t in fig.axes[-1].texts}
+    assert texts["GPU memory"].get_va() != texts["Host RAM"].get_va()
+    plots.plt.close(fig)
+
+
+def test_failed_marker_legend_is_generic():
+    df = synthetic_failed_frame().assign(suite="b", capacity=1000)
+    fig = plots.fig_capacity_scaling(df, "gpu1", env={})
+    labels = [t.get_text() for legend in fig.legends for t in legend.get_texts()]
+    assert "Not measured" in labels
+    plots.plt.close(fig)
+
+
+def test_heatmap_against_single_thread_baseline(loaded):
+    df, envs = loaded
+    fig = plots.fig_speedup_heatmap(df, "mini", env=envs["mini"], baseline="numba_ref/cpu/float64/1T")
+    assert isinstance(fig, Figure)
+    plots.plt.close(fig)
