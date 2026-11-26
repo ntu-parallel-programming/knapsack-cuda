@@ -101,6 +101,10 @@ memory, device numerics) is covered by `scripts/gpu_smoke.sh` and the CUDA tests
    to *Prefer No Sysmem Fallback*. Otherwise the driver may silently move GPU allocations to host
    memory when the GPU is full, which produces very slow timings instead of an out-of-memory error.
    The runner also marks rows whose peak GPU memory exceeds the device memory as `oom`.
+   GPU work in WSL2 goes through the Windows display driver. If a long single kernel fails with
+   "the launch timed out and was terminated", raise the Windows TDR delay (registry value `TdrDelay`
+   under `HKLM\System\CurrentControlSet\Control\GraphicsDrivers`, e.g. 60 seconds) and reboot.
+   `scripts/gpu_smoke.sh` includes a multi-second FP64 launch to reveal this early.
 4. Give WSL2 enough memory. By default it gets 50% of host RAM (16 GB of 32 GB). Create
    `%UserProfile%\.wslconfig` on Windows:
    ```ini
@@ -131,8 +135,9 @@ bash scripts/gpu_smoke.sh
 It builds the CUDA extension, runs every GPU test and the quick suite on the GPU (results in the
 ignored `results/_smoke/`) and ends with a summary. If it reports a failure, paste the whole output
 back before starting the long run. Things only this check can verify: the extension builds with
-your toolkit, the kernels launch, their results match the official code on the device, CUDA
-timing and peak memory are recorded, and no kernel faults.
+your toolkit, the kernels launch (including 1024-thread blocks, threads handling several columns
+and a multi-second FP64 launch), their results match the reference on the device, CUDA timing and
+peak memory are recorded, and no kernel faults.
 
 Then the full run:
 
@@ -143,7 +148,9 @@ bash scripts/run_benchmarks.sh
 This syncs the environment (`TORCH_EXTRA`, default `cu126`), prints `nvidia-smi`, runs the
 whole test suite as a correctness gate (including the CUDA tests) and then runs all suites
 (`a`, `b`, `cpu_scaling`). The baselines and our CUDA kernels run in two separate processes, so a
-crash in our kernels cannot affect the baseline rows (`--single-process` turns this off). There is no overall time limit. Expect several hours, so an
+crash in our kernels cannot affect the baseline rows (`--single-process` turns this off). If a
+kernel fault breaks the CUDA context, the failing configuration is recorded as `error` and the CUDA
+process is restarted with `--resume` (at most 30 times), so the remaining configurations still run. There is no overall time limit. Expect several hours, so an
 overnight run is the intended use. Results go to `results/<device-tag>/` (e.g.
 `results/rtx4090/`). Commit that directory afterwards.
 
