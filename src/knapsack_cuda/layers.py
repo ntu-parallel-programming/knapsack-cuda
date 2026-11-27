@@ -48,7 +48,9 @@ class DifferentiableKnapsack(torch.autograd.Function):
 
 @functools.lru_cache(maxsize=8)
 def _default_backend(name: str, device: str, dtype: str) -> Backend:
-    return get_backend(name, device=device, dtype=dtype)
+    # cuda_v2 with its fixed launch rule: reproducible run to run, and no autotuning inside a training step.
+    options = {"launch": "heuristic"} if name == "cuda_v2" else {}
+    return get_backend(name, device=device, dtype=dtype, **options)
 
 
 def knapsack_layer(

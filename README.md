@@ -87,9 +87,9 @@ later version. Sampling (Algorithm 3) uses the `cuda_v1` kernel at every level.
 `cuda_v2` chooses, per shape (batch size and row width), between warp groups and block groups of
 64 to 1024 threads. Before a configuration is measured, each candidate is timed on a probe with
 the same batch and width but only enough rows to overflow the L2 cache a few times, and the fastest
-is used. The choice is recorded in `backend_config` (e.g. `warp32 groups=4 rows=shared`). Outside
-the benchmark, the first call with a new shape tunes it. `launch="warp32"` or `launch="block256"`
-forces a configuration.
+is used. The choice is recorded in `backend_config` (e.g. `warp32 groups=4 rows=shared`).
+`launch="warp32"` or `launch="block256"` forces a configuration, and `launch="heuristic"` uses a
+fixed rule: warp groups for rows of up to 128 columns, otherwise one block per instance.
 
 The extension is compiled on first use with `torch.utils.cpp_extension` (cached in
 `~/.cache/torch_extensions`). It needs `nvcc` from a CUDA Toolkit whose major version matches
@@ -104,7 +104,9 @@ from knapsack_cuda.layers import knapsack_layer
 y = knapsack_layer(theta, weights, capacity, gamma=1.0, regularizer="tsallis")  # (B, n), differentiable
 ```
 
-On CUDA tensors this runs `cuda_v2`, on CPU tensors `torch_naive`.
+On CUDA tensors this runs `cuda_v2` with the fixed launch rule, so results are reproducible from
+run to run and no tuning happens inside a training step. On CPU tensors it runs `torch_naive`. To
+autotune instead, pass `backend=get_backend("cuda_v2", device="cuda", dtype="float32", launch="auto")`.
 
 ### Verification without a GPU
 

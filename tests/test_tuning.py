@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 from knapsack_cuda.backends import get_backend
-from knapsack_cuda.backends._tuning import LaunchConfig, LaunchTuner, cuda_candidates, probe_rows
+from knapsack_cuda.backends import BackendUnavailable
+from knapsack_cuda.backends._tuning import LaunchConfig, LaunchTuner, cuda_candidates, heuristic_config, probe_rows
 from knapsack_cuda.problems import make_knapsack, make_topk
 
 GAMMA = 5.0
@@ -101,3 +102,87 @@ def test_cuda_v2_resident_tables_match_fused_level():
     assert [backend.resident_tables(op) for op in ("value", "layer", "vjp", "step")] == pytest.approx(
         [1.2, 1.2, 2.2, 2.2]
     )
+
+
+# ---------------------------------------------------------------------------
+# Fixed launch rule (default of knapsack_layer): deterministic, never timed
+# ---------------------------------------------------------------------------
+
+
+def test_heuristic_config():
+    assert [heuristic_config(w).label() for w in (2, 101, 128, 129, 276, 2751)] == [
+        "warp32", "warp32", "warp32", "block256", "block512", "block1024",
+    ]
+
+
+@pytest.mark.parametrize("make,label", [
+    (lambda: make_topk(5, 30, seed=1, k=3), "warp2"),
+    (lambda: make_knapsack(3, 60, seed=2), "block4"),
+])  # fmt: skip
+def test_heuristic_launch_never_tunes(make, label):
+    backend = get_backend("cuda_v2_emu", launch="heuristic", timer=lambda fn: pytest.fail("tuned"))
+    p = make()
+    backend.warm_up(backend.prepare(p), "shannon", GAMMA)
+    _run(backend, p)
+    assert backend.describe("vjp").startswith(label)
+
+
+def test_heuristic_runs_are_bitwise_reproducible():
+    p = make_knapsack(4, 12, seed=3)
+    first = _run(get_backend("cuda_v2_emu", launch="heuristic"), p)
+    second = _run(get_backend("cuda_v2_emu", launch="heuristic"), p)
+    assert all(np.array_equal(a, b) for a, b in zip(first, second))
+
+
+# ---------------------------------------------------------------------------
+# Forced launches are validated when the backend is built
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("launch", ["warp64", "warp0", "block48", "block2048", "block0", "sideways8"])
+def test_cuda_v2_rejects_impossible_launches(launch):
+    with pytest.raises(ValueError, match="launch"):
+        get_backend("cuda_v2", device="cuda", launch=launch)
+
+
+@pytest.mark.parametrize("launch", ["auto", "heuristic", "warp32", "block64", "block1024"])
+def test_cuda_v2_accepts_valid_launches(launch):
+    try:
+        get_backend("cuda_v2", device="cuda", launch=launch)
+    except BackendUnavailable:
+        pass  # no GPU here: the launch itself was accepted
+
+
+@pytest.mark.parametrize("launch", ["warp0", "block0"])
+def test_emulated_cuda_v2_rejects_empty_groups(launch):
+    with pytest.raises(ValueError, match="launch"):
+        get_backend("cuda_v2_emu", launch=launch)
+
+
+# ---------------------------------------------------------------------------
+# Top-k probes cover the first k rows, which are cheaper (columns above i are -inf)
+# ---------------------------------------------------------------------------
+
+
+def test_probe_rows_lower_bound():
+    assert probe_rows(4096, 1000, 101, 8, 72 << 20) == 92
+    assert probe_rows(4096, 1000, 101, 8, 72 << 20, at_least=117) == 117
+    assert probe_rows(4096, 50, 101, 8, 72 << 20, at_least=117) == 50
+
+
+def test_topk_probe_covers_k():
+    backend = get_backend("cuda_v2_emu", timer=lambda fn: (fn(), 1.0)[1])
+    real, seen = backend._ext, []
+
+    class Spy:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def value_v2(self, theta, *args, **kwargs):
+            seen.append(theta.shape[1])
+            return real.value_v2(theta, *args, **kwargs)
+
+    backend._ext = Spy()
+    p = make_topk(batch=3, n=40, seed=1, k=30)
+    backend.warm_up(backend.prepare(p), "shannon", GAMMA)
+    assert seen and min(seen) >= 30

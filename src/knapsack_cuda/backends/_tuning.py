@@ -17,6 +17,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 BLOCK_SIZES = (64, 128, 256, 512, 1024)
+# Fixed rule (no timing): warp groups up to this row width (at most 4 columns per lane).
+WARP_GROUP_MAX_WIDTH = 128
 MIN_PROBE_ROWS = 16
 PROBE_L2_MULTIPLE = 4
 DEFAULT_L2_BYTES = 72 << 20  # RTX 4090
@@ -50,10 +52,17 @@ def cuda_candidates(width: int) -> list[LaunchConfig]:
     return [LaunchConfig(32, True)] + [LaunchConfig(t, False) for t in BLOCK_SIZES if t <= limit]
 
 
-def probe_rows(batch: int, n: int, width: int, itemsize: int, l2_bytes: int) -> int:
-    """Rows of the tuning probe: enough to overflow the L2 cache a few times, at most n."""
+def heuristic_config(width: int) -> LaunchConfig:
+    """Deterministic launch: warp groups for narrow rows, else one block per instance (v1 rule, at least 64)."""
+    if width <= WARP_GROUP_MAX_WIDTH:
+        return LaunchConfig(32, True)
+    return LaunchConfig(min(BLOCK_SIZES[-1], max(BLOCK_SIZES[0], next_pow2(width))), False)
+
+
+def probe_rows(batch: int, n: int, width: int, itemsize: int, l2_bytes: int, *, at_least: int = 0) -> int:
+    """Rows of the tuning probe: enough to overflow the L2 cache a few times (and ``at_least``), at most n."""
     per_row = max(1, batch * width * itemsize)
-    return min(n, max(MIN_PROBE_ROWS, math.ceil(PROBE_L2_MULTIPLE * l2_bytes / per_row)))
+    return min(n, max(MIN_PROBE_ROWS, at_least, math.ceil(PROBE_L2_MULTIPLE * l2_bytes / per_row)))
 
 
 class LaunchTuner:

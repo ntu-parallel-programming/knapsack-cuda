@@ -196,17 +196,30 @@ class EmulatedCudaV2FusedBackend(_FusedLevel, EmulatedCudaV2RowsBackend):
 
 
 class _TunedLevel(_FusedLevel):
-    """L3: the fused kernels with a per-shape launch configuration (warp or block groups)."""
+    """L3: the fused kernels with a per-shape launch configuration (warp or block groups).
+
+    ``launch`` is "auto" (time the candidates once per shape), "heuristic" (a
+    fixed rule, deterministic and never timed) or a forced "warp<t>" / "block<t>".
+    """
 
     level = 3
 
-    def _setup_tuning(self, launch: str, timer, candidates, l2_bytes: int) -> None:
+    def _setup_tuning(self, launch: str, timer, candidates, l2_bytes: int, heuristic) -> None:
         from knapsack_cuda.backends._tuning import LaunchConfig, LaunchTuner
 
-        self._forced = None if launch == "auto" else LaunchConfig.parse(launch)
+        self._mode = launch if launch in ("auto", "heuristic") else "forced"
+        self._forced = None
+        if self._mode == "forced":
+            self._forced = LaunchConfig.parse(launch)
+            self._check_launch(self._forced)
         self._tuner = LaunchTuner(timer)
         self._candidates = candidates
+        self._heuristic = heuristic
         self._l2_bytes = int(l2_bytes)
+
+    def _check_launch(self, cfg) -> None:
+        if cfg.threads < 1:
+            raise ValueError(f"launch {cfg.label()!r} has no threads")
 
     @staticmethod
     def _key(family: str, inputs: Inputs, regularizer: str) -> tuple:
@@ -214,7 +227,9 @@ class _TunedLevel(_FusedLevel):
 
     def _launch(self, family: str, inputs: Inputs, regularizer: str, gamma: float) -> tuple[int, bool]:
         cfg = self._forced
-        if cfg is None:
+        if self._mode == "heuristic":
+            cfg = self._heuristic(int(inputs.capacity) + 1)
+        elif cfg is None:
             key = self._key(family, inputs, regularizer)
             if key not in self._tuner.decisions:
                 self._tune(inputs, regularizer, gamma)
@@ -222,12 +237,12 @@ class _TunedLevel(_FusedLevel):
         return cfg.threads, cfg.warp_groups
 
     def warm_up(self, inputs: Inputs, regularizer: str, gamma: float) -> None:
-        if self._forced is None and self._key("value", inputs, regularizer) not in self._tuner.decisions:
+        if self._mode == "auto" and self._key("value", inputs, regularizer) not in self._tuner.decisions:
             self._tune(inputs, regularizer, gamma)
 
     def _tune(self, inputs: Inputs, regularizer: str, gamma: float) -> None:
         """Time every candidate of the three kernel families on a short probe of this shape."""
-        from knapsack_cuda.backends._tuning import probe_rows
+        from knapsack_cuda.backends._tuning import MIN_PROBE_ROWS, probe_rows
 
         batch, n = (int(s) for s in inputs.theta.shape)
         width = int(inputs.capacity) + 1
@@ -238,7 +253,9 @@ class _TunedLevel(_FusedLevel):
                 self._tuner.decisions[key] = candidates[0]
             return
         itemsize = 4 if self.dtype == "float32" else 8
-        rows = probe_rows(batch, n, width, itemsize, self._l2_bytes)
+        # Top-k rows i < k are cheaper (columns above i are -inf), so the probe covers the first k rows.
+        at_least = width + MIN_PROBE_ROWS if inputs.constraint == "topk" else 0
+        rows = probe_rows(batch, n, width, itemsize, self._l2_bytes, at_least=at_least)
         theta = inputs.theta[:, :rows].contiguous()
         weights = inputs.weights[:, :rows].contiguous()
         cc, rc = CONSTRAINT_CODES[inputs.constraint], REGULARIZER_CODES[regularizer]
@@ -277,7 +294,7 @@ def _device_l2_bytes() -> int:
 
 
 class CudaV2Backend(_TunedLevel, _GpuV2Backend):
-    """cuda_v2 on the GPU. ``launch``: "auto" (tuned per shape), "warp32" or "block<threads>"."""
+    """cuda_v2 on the GPU. ``launch``: "auto" (tuned per shape), "heuristic", "warp32" or "block<threads>"."""
 
     name = "cuda_v2"
 
@@ -290,10 +307,18 @@ class CudaV2Backend(_TunedLevel, _GpuV2Backend):
         allow_shared_rows: bool = True,
         timer=None,
     ) -> None:
-        from knapsack_cuda.backends._tuning import cuda_candidates, cuda_event_timer
+        from knapsack_cuda.backends._tuning import cuda_candidates, cuda_event_timer, heuristic_config
 
+        # Checked before the extension is built, so a bad launch fails at once, with or without a GPU.
+        self._setup_tuning(launch, timer or cuda_event_timer, cuda_candidates, 0, heuristic_config)
         super().__init__(device, dtype, threads, 0, allow_shared_rows)
-        self._setup_tuning(launch, timer or cuda_event_timer, cuda_candidates, _device_l2_bytes())
+        self._l2_bytes = _device_l2_bytes()
+
+    def _check_launch(self, cfg) -> None:
+        if cfg.warp_groups and cfg.threads != 32:
+            raise ValueError(f"launch {cfg.label()!r}: warp groups have exactly 32 threads (use 'warp32')")
+        if not cfg.warp_groups and not (32 <= cfg.threads <= 1024 and cfg.threads % 32 == 0):
+            raise ValueError(f"launch {cfg.label()!r}: block threads must be a multiple of 32 from 32 to 1024")
 
 
 # Small group shapes for the emulator (OS threads): warp groups of 2, blocks of 2 and 4.
@@ -301,6 +326,12 @@ def _emulated_candidates(width: int):
     from knapsack_cuda.backends._tuning import LaunchConfig
 
     return [LaunchConfig(2, True), LaunchConfig(2, False), LaunchConfig(4, False)]
+
+
+def _emulated_heuristic(width: int):
+    from knapsack_cuda.backends._tuning import WARP_GROUP_MAX_WIDTH, LaunchConfig
+
+    return LaunchConfig(2, True) if width <= WARP_GROUP_MAX_WIDTH else LaunchConfig(4, False)
 
 
 class EmulatedCudaV2Backend(_TunedLevel, EmulatedCudaV2RowsBackend):
@@ -327,4 +358,4 @@ class EmulatedCudaV2Backend(_TunedLevel, EmulatedCudaV2RowsBackend):
         )
         if launch is None:
             launch = "auto" if threads is None else f"block{threads}"
-        self._setup_tuning(launch, timer or perf_counter_timer, _emulated_candidates, 0)
+        self._setup_tuning(launch, timer or perf_counter_timer, _emulated_candidates, 0, _emulated_heuristic)
