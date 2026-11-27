@@ -578,6 +578,8 @@ LEVEL_NAMES = {
     "cuda_v2": "cuda_v2 (warp groups, tuned launch)",
     "cuda_v3": "cuda_v3 (several blocks per instance)",
 }
+
+
 def _shape_tick(label: str) -> str:
     """``Knapsack B=256 n=100 C=275`` -> two lines (panel title)."""
     kind, rest = label.split(" ", 1)

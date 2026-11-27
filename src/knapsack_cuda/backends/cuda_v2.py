@@ -229,9 +229,8 @@ class _TunedLevel(_FusedLevel):
 
         if self._tuner_obj is None:
             ext_name = getattr(self._ext, "__name__", type(self._ext).__name__)
-            scope = ("v2", ext_name, self.dtype, self._allow_shared, tuple(sorted(self._ext_kwargs.items())),
-                     self._timer)  # fmt: skip
-            self._tuner_obj = LaunchTuner(self._timer, shared_decisions(scope))
+            scope = ("v2", ext_name, self.dtype, self._allow_shared, tuple(sorted(self._ext_kwargs.items())))
+            self._tuner_obj = LaunchTuner(self._timer, shared_decisions(scope, owner=self._timer))
         return self._tuner_obj
 
     def _check_launch(self, cfg) -> None:

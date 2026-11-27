@@ -368,3 +368,22 @@ def test_v3_resolves_the_launch_once_per_op():
     backend._launch_config = lambda family, *args: calls.append(family) or original(family, *args)
     _run(backend, p)
     assert calls == ["value", "layer", "vjp"]
+
+
+def test_unhashable_timer_is_accepted():
+    """Any callable works as a timer, also one that cannot be hashed (e.g. a dataclass with __call__)."""
+    import dataclasses
+
+    @dataclasses.dataclass
+    class Timer:
+        calls: int = 0
+
+        def __call__(self, fn):
+            fn()
+            self.calls += 1
+            return float(self.calls)
+
+    timer = Timer()
+    backend = get_backend("cuda_v2_emu", timer=timer)
+    _run(backend, make_knapsack(3, 6, seed=1))
+    assert timer.calls > 0

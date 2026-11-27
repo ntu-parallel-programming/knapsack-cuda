@@ -107,12 +107,17 @@ def grid_heuristic(
     return LaunchConfig(threads, False, min(per_instance, math.ceil(width / columns_per_block)))
 
 
-_SHARED_DECISIONS: dict[tuple, dict] = {}
+_SHARED_DECISIONS: dict[tuple, tuple[object, dict]] = {}
 
 
-def shared_decisions(scope: tuple) -> dict:
-    """Decisions shared by every tuner of the same scope in this process (cuda_v2 and cuda_v3 use one scope)."""
-    return _SHARED_DECISIONS.setdefault(scope, {})
+def shared_decisions(scope: tuple, owner: object) -> dict:
+    """Decisions shared by every tuner of the same scope and ``owner`` (the timer) in this process.
+
+    cuda_v2 and cuda_v3 with the same timer share one store. The owner is keyed
+    by identity, so any callable works (also one that cannot be hashed), and the
+    store keeps it alive so its id is never reused by another object.
+    """
+    return _SHARED_DECISIONS.setdefault((*scope, id(owner)), (owner, {}))[1]
 
 
 def probe_rows(batch: int, n: int, width: int, itemsize: int, l2_bytes: int, *, at_least: int = 0) -> int:
