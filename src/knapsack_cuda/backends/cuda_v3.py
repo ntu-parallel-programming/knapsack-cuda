@@ -16,9 +16,12 @@ from knapsack_cuda.backends.cuda_v1 import CONSTRAINT_CODES, REGULARIZER_CODES
 from knapsack_cuda.backends.cuda_v2 import (
     EMULATED_SHARED_LIMIT,
     EmulatedCudaV2RowsBackend,
+    _device_l2_bytes,
     _emulated_candidates,
     _emulated_heuristic,
+    _GpuV2Backend,
     _TunedLevel,
+    check_cuda_threads,
 )
 
 
@@ -148,6 +151,47 @@ class _GridLevel(_TunedLevel):
             state.Q, state.inputs.weights.contiguous(), z, float(state.gamma), REGULARIZER_CODES[state.regularizer],
             cfg.threads, cfg.tiles, **self._v3_kwargs(),
         )  # fmt: skip
+
+
+class CudaV3Backend(_GridLevel, _GpuV2Backend):
+    """cuda_v3 on the GPU. ``launch``: "auto", "heuristic", "warp32", "block<t>" or "grid<tiles>x<t>"."""
+
+    name = "cuda_v3"
+
+    def __init__(
+        self,
+        device: str = "cuda",
+        dtype: str = "float64",
+        threads: int | None = None,
+        launch: str = "auto",
+        allow_shared_rows: bool = True,
+        timer=None,
+    ) -> None:
+        from knapsack_cuda.backends._tuning import (
+            GRID_THREADS,
+            cuda_candidates,
+            cuda_event_timer,
+            grid_heuristic,
+            heuristic_config,
+        )
+
+        # Checked before the extension is built, so a bad launch fails at once, with or without a GPU.
+        self._setup_tuning(launch, timer or cuda_event_timer, cuda_candidates, 0, heuristic_config)
+        super().__init__(device, dtype, threads, 0, allow_shared_rows)
+        self._l2_bytes = _device_l2_bytes()
+        itemsize = 4 if dtype == "float32" else 8
+        capacities: dict[int, int] = {}
+
+        def capacity(threads: int) -> int:
+            if threads not in capacities:
+                capacities[threads] = int(self._ext.grid_capacity(threads, itemsize))
+            return capacities[threads]
+
+        self._setup_grid(capacity, GRID_THREADS, grid_heuristic)
+
+    def _check_launch(self, cfg) -> None:
+        super()._check_launch(cfg)
+        check_cuda_threads(cfg)
 
 
 class EmulatedCudaV3Backend(_GridLevel, EmulatedCudaV2RowsBackend):

@@ -312,6 +312,14 @@ class _TunedLevel(_FusedLevel):
         self._tuner.best(keys["vjp"], candidates, lambda cfg: self._run_vjp(cfg, probe, Q))
 
 
+def check_cuda_threads(cfg) -> None:
+    """Thread counts a CUDA launch can use: one full warp per warp group, 32 to 1024 (multiple of 32) per block."""
+    if cfg.warp_groups and cfg.threads != 32:
+        raise ValueError(f"launch {cfg.label()!r}: warp groups have exactly 32 threads (use 'warp32')")
+    if not cfg.warp_groups and not (32 <= cfg.threads <= 1024 and cfg.threads % 32 == 0):
+        raise ValueError(f"launch {cfg.label()!r}: block threads must be a multiple of 32 from 32 to 1024")
+
+
 def _device_l2_bytes() -> int:
     from knapsack_cuda.backends._tuning import DEFAULT_L2_BYTES
 
@@ -348,10 +356,7 @@ class CudaV2Backend(_TunedLevel, _GpuV2Backend):
 
     def _check_launch(self, cfg) -> None:
         super()._check_launch(cfg)
-        if cfg.warp_groups and cfg.threads != 32:
-            raise ValueError(f"launch {cfg.label()!r}: warp groups have exactly 32 threads (use 'warp32')")
-        if not cfg.warp_groups and not (32 <= cfg.threads <= 1024 and cfg.threads % 32 == 0):
-            raise ValueError(f"launch {cfg.label()!r}: block threads must be a multiple of 32 from 32 to 1024")
+        check_cuda_threads(cfg)
 
 
 # Small group shapes for the emulator (OS threads): warp groups of 2, blocks of 2 and 4.

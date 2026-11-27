@@ -3,7 +3,7 @@
 ``knapsack_layer(theta, weights, capacity)`` returns the relaxed operator
 ``y = E_pi[Y]`` (Algorithm 2). Its backward pass is the vector-Jacobian
 product of Algorithm 4, computed by the same backend. On CUDA tensors the
-default backend is our ``cuda_v2`` kernel; on CPU tensors ``torch_naive``.
+default backend is our ``cuda_v3`` kernel; on CPU tensors ``torch_naive``.
 """
 
 from __future__ import annotations
@@ -48,8 +48,8 @@ class DifferentiableKnapsack(torch.autograd.Function):
 
 @functools.lru_cache(maxsize=8)
 def _default_backend(name: str, device: str, dtype: str) -> Backend:
-    # cuda_v2 with its fixed launch rule: reproducible run to run, and no autotuning inside a training step.
-    options = {"launch": "heuristic"} if name == "cuda_v2" else {}
+    # Our kernels with their fixed launch rule: reproducible run to run, and no autotuning inside a training step.
+    options = {"launch": "heuristic"} if name in ("cuda_v2", "cuda_v3") else {}
     return get_backend(name, device=device, dtype=dtype, **options)
 
 
@@ -73,7 +73,7 @@ def knapsack_layer(
     if backend is None:
         dtype = "float32" if theta.dtype == torch.float32 else "float64"
         if theta.is_cuda:
-            backend = _default_backend("cuda_v2", "cuda", dtype)
+            backend = _default_backend("cuda_v3", "cuda", dtype)
         else:
             backend = _default_backend("torch_naive", "cpu", dtype)
     return DifferentiableKnapsack.apply(theta, weights, int(capacity), float(gamma), constraint, regularizer, backend)

@@ -87,14 +87,14 @@ def test_knapsack_layer_gradcheck_on_cuda():
 
 
 @pytest.mark.cuda
-def test_default_backend_on_cuda_is_cuda_v2():
+def test_default_backend_on_cuda_is_cuda_v3():
     if not torch.cuda.is_available():
         pytest.skip("no GPU")
     from knapsack_cuda.layers import _default_backend
 
     theta, weights, capacity = small_problem()
     knapsack_layer(theta.cuda(), weights.cuda(), capacity)
-    assert _default_backend("cuda_v2", "cuda", "float64").name == "cuda_v2"
+    assert _default_backend("cuda_v3", "cuda", "float64").name == "cuda_v3"
     assert _default_backend.cache_info().currsize >= 1
 
 
@@ -106,7 +106,7 @@ def test_default_cuda_backend_uses_the_fixed_launch_rule(monkeypatch):
     monkeypatch.setattr(layers, "get_backend", lambda name, **kwargs: calls.append((name, kwargs)) or name)
     layers._default_backend.cache_clear()
     try:
-        assert layers._default_backend("cuda_v2", "cuda", "float32") == "cuda_v2"
+        assert layers._default_backend("cuda_v3", "cuda", "float32") == "cuda_v3"
     finally:
         layers._default_backend.cache_clear()
-    assert calls == [("cuda_v2", {"device": "cuda", "dtype": "float32", "launch": "heuristic"})]
+    assert calls == [("cuda_v3", {"device": "cuda", "dtype": "float32", "launch": "heuristic"})]

@@ -342,3 +342,17 @@ def test_v3_heuristic_uses_grid_only_for_wide_rows(make, label):
 def test_v2_rejects_grid_launches():
     with pytest.raises(ValueError, match="cuda_v3"):
         get_backend("cuda_v2_emu", launch="grid2x2")
+
+
+@pytest.mark.parametrize("launch", ["grid2x48", "grid4x2048", "grid1x256", "warp64"])
+def test_cuda_v3_rejects_impossible_launches(launch):
+    with pytest.raises(ValueError, match="launch"):
+        get_backend("cuda_v3", device="cuda", launch=launch)
+
+
+@pytest.mark.parametrize("launch", ["auto", "heuristic", "grid16x1024", "grid2x256", "warp32", "block128"])
+def test_cuda_v3_accepts_valid_launches(launch):
+    try:
+        get_backend("cuda_v3", device="cuda", launch=launch)
+    except BackendUnavailable:
+        pass  # no GPU here: the launch itself was accepted

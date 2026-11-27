@@ -81,10 +81,11 @@ def test_extension_sources_compile_with_nvcc(tmp_path):
         [NVCC, "-c", "-std=c++20", "-arch=sm_89", "-O3", "-Xcompiler", "-fPIC", f"-I{CSRC}", *_host_compiler(),
          *_torch_flags(), *headers, str(CSRC / "dp_cuda.cu"), "-o", str(tmp_path / "dp_cuda.o")]
     )  # fmt: skip
-    _compile(
-        [NVCC, "-c", "-std=c++20", "-arch=sm_89", "-O3", "-Xcompiler", "-fPIC", f"-I{CSRC}", *_host_compiler(),
-         *_torch_flags(), *headers, str(CSRC / "dp_cuda_v2.cu"), "-o", str(tmp_path / "dp_cuda_v2.o")]
-    )  # fmt: skip
+    for launcher in ("dp_cuda_v2.cu", "dp_cuda_v3.cu"):
+        _compile(
+            [NVCC, "-c", "-std=c++20", "-arch=sm_89", "-O3", "-Xcompiler", "-fPIC", f"-I{CSRC}", *_host_compiler(),
+             *_torch_flags(), *headers, str(CSRC / launcher), "-o", str(tmp_path / (launcher + ".o"))]
+        )  # fmt: skip
     cxx = os.environ.get("CUDAHOSTCXX") or os.environ.get("CXX") or "c++"
     _compile([cxx, "-c", "-std=c++20", "-O3", "-fPIC", f"-I{CSRC}", *_torch_flags(), str(CSRC / "dp_binding.cpp"),
               "-o", str(tmp_path / "dp_binding.o")])  # fmt: skip
@@ -149,7 +150,7 @@ def test_block_kernels_declare_launch_bounds(tmp_path):
 
 @pytest.mark.nvcc
 @needs_nvcc
-@pytest.mark.parametrize("launcher", ["dp_cuda.cu", "dp_cuda_v2.cu"])
+@pytest.mark.parametrize("launcher", ["dp_cuda.cu", "dp_cuda_v2.cu", "dp_cuda_v3.cu"])
 def test_launcher_does_not_need_cuda_math_libraries(tmp_path, launcher):
     """A minimal toolkit (nvcc + cudart headers) must be enough to build the extension."""
     result = subprocess.run(
@@ -210,7 +211,7 @@ def test_cuda_build_uses_both_launchers(monkeypatch):
     assert load_cuda() == "module"
     load_cuda.cache_clear()
     assert captured["name"] == "knapsack_cuda_kernels"
-    assert [Path(s).name for s in captured["sources"]] == ["dp_cuda.cu", "dp_cuda_v2.cu", "dp_binding.cpp"]
+    assert [Path(s).name for s in captured["sources"]] == ["dp_cuda.cu", "dp_cuda_v2.cu", "dp_cuda_v3.cu", "dp_binding.cpp"]
 
 
 def test_cudahostcxx_is_forwarded_to_nvcc(monkeypatch):
@@ -246,3 +247,36 @@ def test_build_failure_is_cached(monkeypatch):
             load_cuda()
     load_cuda.cache_clear()
     assert len(calls) == 1
+
+
+@pytest.mark.nvcc
+@needs_nvcc
+def test_v3_kernels_compile_with_nvcc(tmp_path):
+    unit = tmp_path / "instantiate_v3.cu"
+    unit.write_text(
+        '#include "dp_kernels_v3.cuh"\n'
+        "template void kc::instantiate_all_v3<float>();\n"
+        "template void kc::instantiate_all_v3<double>();\n"
+    )
+    _compile(
+        [NVCC, "-c", "-std=c++20", "-arch=sm_89", "-O3", "-Xcompiler", "-fPIC", f"-I{CSRC}", *_host_compiler(),
+         *_strict(), str(unit), "-o", str(tmp_path / "instantiate_v3.o")]
+    )  # fmt: skip
+
+
+GRID_KERNELS = ("value_grid_kernel", "layer_grid_kernel", "vdot_grid_kernel", "vjp_back_grid_kernel")
+
+
+@pytest.mark.nvcc
+@needs_nvcc
+def test_v3_kernels_declare_launch_bounds(tmp_path):
+    """Every grid kernel is bounded at 1024 threads per block."""
+    unit = tmp_path / "instantiate_v3.cu"
+    unit.write_text('#include "dp_kernels_v3.cuh"\ntemplate void kc::instantiate_all_v3<double>();\n')
+    ptx = tmp_path / "kernels_v3.ptx"
+    _compile([NVCC, "-ptx", "-std=c++20", "-arch=sm_89", f"-I{CSRC}", *_host_compiler(), str(unit), "-o", str(ptx)])
+    entries = ptx.read_text().split(".entry")[1:]
+    for name in GRID_KERNELS:
+        headers = [e.split("{")[0] for e in entries if name in e.split("(")[0]]
+        assert headers, f"{name} not found in PTX"
+        assert all(".maxntid 1024" in h for h in headers), f"{name} lacks __launch_bounds__(1024)"
