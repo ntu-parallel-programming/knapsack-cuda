@@ -443,7 +443,7 @@ def test_default_run_uses_two_processes(tmp_path, monkeypatch):
     argv = ["--suite", "quick", "--device", "cpu", "--out", str(tmp_path), "--tag", "t"]
     assert cli.main(argv) == 0
     assert len(calls) == 2
-    for cmd, group in zip(calls, ("numba_ref,numba_opt,torch_naive", "cuda_v1,cuda_v2_rows,cuda_v2_fused,cuda_v2")):
+    for cmd, group in zip(calls, ("numba_ref,numba_opt,torch_naive", "cuda_v1,cuda_v2_rows,cuda_v2_fused,cuda_v2,cuda_v3")):
         assert cmd[1:3] == ["-m", "knapsack_cuda.bench.cli"]
         assert cmd[3 : 3 + len(argv)] == argv
         assert cmd[-3:] == ["--backends", group, "--single-process"]
@@ -503,7 +503,7 @@ def test_cuda_group_relaunches_after_context_loss(tmp_path, monkeypatch):
     assert cli.main(["--suite", "quick", "--device", "cpu", "--out", str(tmp_path)]) == 0
     assert len(calls) == 4
     assert "--resume" not in calls[1] and all("--resume" in c for c in calls[2:])
-    assert all("cuda_v1,cuda_v2_rows,cuda_v2_fused,cuda_v2" in c for c in calls[1:])
+    assert all("cuda_v1,cuda_v2_rows,cuda_v2_fused,cuda_v2,cuda_v3" in c for c in calls[1:])
 
 
 def test_context_loss_exit_code(tmp_path, monkeypatch):
@@ -606,8 +606,8 @@ def test_main_suites_use_main_cuda_kernels():
 def test_cuda_backends_form_the_ladder():
     from knapsack_cuda.backends import BACKEND_NAMES, CUDA_BACKENDS, GPU_BACKENDS, MAIN_CUDA_BACKENDS
 
-    assert CUDA_BACKENDS == ("cuda_v1", "cuda_v2_rows", "cuda_v2_fused", "cuda_v2")
-    assert MAIN_CUDA_BACKENDS == ("cuda_v1", "cuda_v2")
+    assert CUDA_BACKENDS == ("cuda_v1", "cuda_v2_rows", "cuda_v2_fused", "cuda_v2", "cuda_v3")
+    assert MAIN_CUDA_BACKENDS == ("cuda_v1", "cuda_v2", "cuda_v3")
     assert set(CUDA_BACKENDS) <= set(BACKEND_NAMES) and set(CUDA_BACKENDS) <= set(GPU_BACKENDS)
 
 
@@ -659,3 +659,20 @@ def test_sanitizer_script_reaches_gpu_only_launch_shapes():
     assert {plan[1] for plan in plans} >= {3, 4}
     assert any(plan[2] and plan[3] > 49152 for plan in plans)
     assert ("cuda_v2", {"launch": "warp32"}) in module.GPU_CONFIGS
+    assert any(name == "cuda_v3" and options.get("launch", "").startswith("grid") for name, options in module.GPU_CONFIGS)
+    assert any(name == "cuda_v3_emu" and options.get("launch", "").startswith("grid")
+               for name, options in module.EMULATED_CONFIGS)  # fmt: skip
+
+
+def test_ablation_has_a_multi_block_shape():
+    from knapsack_cuda.bench.suites import ABLATION_SHAPES
+
+    assert ("knapsack", 1, 100, 100_000) in ABLATION_SHAPES
+
+
+def test_gpu_smoke_reports_cooperative_support():
+    from pathlib import Path
+
+    script = (Path(__file__).resolve().parents[1] / "scripts" / "gpu_smoke.sh").read_text()
+    assert "grid_capacity" in script
+    assert "cuda_v3 runs as cuda_v2" in script

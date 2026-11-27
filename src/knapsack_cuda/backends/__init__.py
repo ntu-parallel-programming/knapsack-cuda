@@ -13,9 +13,9 @@ from knapsack_cuda.backends.base import (
 )
 
 # Our CUDA kernels in ablation-ladder order: each level adds one optimisation.
-CUDA_BACKENDS = ("cuda_v1", "cuda_v2_rows", "cuda_v2_fused", "cuda_v2")
+CUDA_BACKENDS = ("cuda_v1", "cuda_v2_rows", "cuda_v2_fused", "cuda_v2", "cuda_v3")
 # The CUDA kernels of the main suites (the intermediate levels run in the ablation suite only).
-MAIN_CUDA_BACKENDS = ("cuda_v1", "cuda_v2")
+MAIN_CUDA_BACKENDS = ("cuda_v1", "cuda_v2", "cuda_v3")
 # The reference implementations.
 BASELINE_BACKENDS = ("numba_ref", "numba_opt", "torch_naive")
 BACKEND_NAMES = (*BASELINE_BACKENDS, *CUDA_BACKENDS)

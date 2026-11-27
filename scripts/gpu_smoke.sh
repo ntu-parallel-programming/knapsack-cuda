@@ -27,7 +27,17 @@ command -v nvcc >/dev/null 2>&1 && nvcc --version | tail -1
 echo "==> GPU tests (build of the CUDA extension, every backend on the GPU)"
 uv run pytest -m "cuda or nvcc" -q -rfEs || status=1
 
-echo "==> compute-sanitizer on the cuda_v2 kernels (memcheck, racecheck, synccheck)"
+echo "==> cooperative launch (cuda_v3: several blocks per instance)"
+uv run python - <<'PY' || status=1
+from knapsack_cuda.backends._cuda_build import load_cuda
+
+capacity = load_cuda().grid_capacity(1024, 8)
+print(f"  grid_capacity(1024 threads, FP64) = {capacity} resident blocks")
+if capacity == 0:
+    print("  WARNING: no cooperative launch on this device, cuda_v3 runs as cuda_v2 (multi-block disabled)")
+PY
+
+echo "==> compute-sanitizer on the cuda_v2 and cuda_v3 kernels (memcheck, racecheck, synccheck)"
 sanitizer="$(command -v compute-sanitizer || true)"
 if [ -z "${sanitizer}" ] && [ -x "${CUDA_HOME:-/usr/local/cuda}/bin/compute-sanitizer" ]; then
     sanitizer="${CUDA_HOME:-/usr/local/cuda}/bin/compute-sanitizer"

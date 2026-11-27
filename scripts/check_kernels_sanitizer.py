@@ -6,7 +6,8 @@ which scripts/gpu_smoke.sh does when the tool is installed:
     uv run compute-sanitizer --tool racecheck --error-exitcode 1 python scripts/check_kernels_sanitizer.py
 
 Every level runs with rows in shared memory and with the global-row fallback,
-and cuda_v2 with warp groups and with block groups. Results are compared with
+cuda_v2 with warp groups and with block groups, and cuda_v3 with grid launches
+(one instance over several blocks, cooperative launch). Results are compared with
 numba_opt in FP64. ``--emulate`` runs the same configurations on the CPU
 emulator instead (no GPU needed), which is how this script is tested.
 """
@@ -31,6 +32,8 @@ GPU_CONFIGS = [
     ("cuda_v2", {"launch": "warp32"}),
     ("cuda_v2", {"launch": "warp32", "allow_shared_rows": False}),
     ("cuda_v2", {"launch": "block64"}),
+    ("cuda_v3", {"launch": "grid2x256"}),
+    ("cuda_v3", {"launch": "grid4x1024"}),
 ]
 EMULATED_CONFIGS = [
     ("cuda_v2_rows_emu", {"threads": 3}),
@@ -40,6 +43,8 @@ EMULATED_CONFIGS = [
     ("cuda_v2_emu", {"launch": "warp2"}),
     ("cuda_v2_emu", {"launch": "warp2", "allow_shared_rows": False}),
     ("cuda_v2_emu", {"launch": "block4"}),
+    ("cuda_v3_emu", {"launch": "grid2x2", "grid_capacity": 32}),
+    ("cuda_v3_emu", {"launch": "grid4x4", "grid_capacity": 32}),
 ]
 # Narrow rows (four warp groups per block), plus wide FP64 rows: with four row
 # buffers of width 1001 only three warp groups fit in a block (and they need
@@ -49,6 +54,7 @@ PROBLEMS = {
     "top-k B=5 n=12 k=4": lambda: make_topk(batch=5, n=12, seed=1, k=4),
     "knapsack B=5 n=4 C=1000": lambda: make_large_capacity(batch=5, n=4, capacity=1000, seed=3),
     "knapsack B=2 n=4 C=700": lambda: make_large_capacity(batch=2, n=4, capacity=700, seed=4),
+    "knapsack B=1 n=4 C=3000": lambda: make_large_capacity(batch=1, n=4, capacity=3000, seed=5),
 }
 
 
