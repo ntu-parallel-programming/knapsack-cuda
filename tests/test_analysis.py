@@ -300,3 +300,39 @@ def _luminance(hex_color: str) -> float:
 def test_cuda_ramp_is_ordered():
     lum = [_luminance(plots.backend_color(b)) for b in ABLATION_LEVELS]
     assert all(a > b for a, b in zip(lum, lum[1:]))
+
+
+# -- figure layout fixes ---------------------------------------------------------------------
+
+
+def test_heatmap_keeps_the_first_and_last_ladder_levels():
+    from paper_data import synthetic_results
+
+    df, envs = synthetic_results()
+    fig = plots.fig_speedup_heatmap(df, "rtx4090", env=envs["rtx4090"], baseline="numba_opt/cpu/float64/20T")
+    titles = [ax.get_title() for ax in fig.axes if ax.get_title()]
+    assert any(t.startswith("cuda_v3") for t in titles)
+    assert any(t.startswith("cuda_v1") for t in titles)
+    assert not any(t.startswith("cuda_v2") for t in titles)
+    plots.plt.close(fig)
+
+
+def test_ablation_panels_have_their_own_scale():
+    df = synthetic_ablation_df({**TIMES, "cuda_v3": 1.0})
+    topk = df["constraint"] == "topk"
+    df.loc[topk & (df["backend"] == "cuda_v3"), "median_ms"] = 30.0 / 60.0  # 60x on one shape only
+    fig = plots.fig_ablation(df, "gpu")
+    tops = sorted(round(ax.get_ylim()[1], 6) for ax in _panels(fig))
+    assert tops[0] < 20 < tops[1]
+    plots.plt.close(fig)
+
+
+def test_capacity_memory_legend_is_outside_the_data(loaded):
+    df, envs = loaded
+    fig = plots.fig_capacity_scaling(df, "mini", env=envs["mini"])
+    fig.canvas.draw()
+    ax_m = fig.axes[-1]
+    legend = ax_m.get_legend()
+    assert legend is not None
+    assert legend.get_window_extent().y1 <= ax_m.get_window_extent().y0
+    plots.plt.close(fig)
