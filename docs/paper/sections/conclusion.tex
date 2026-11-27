@@ -1,0 +1,24 @@
+\section{Conclusion}
+\label{sec:conclusion}
+
+We parallelized the smoothed dynamic programs behind differentiable Knapsack and Top-k operators on a
+GPU. A ladder of five implementations shows which decisions matter. Fusing the reductions into the
+sweeps and recomputing the marginals cut the DRAM traffic and the memory of a training step. Warp groups
+and tuned launches use the bandwidth better for many small instances. Splitting one instance over several
+thread blocks with grid synchronization is what makes few wide instances fast. On an RTX~4090, a training
+step of the Knapsack layer in FP32 is a median \pn{a.knap.l4.fp32.median}\x faster than a tuned CPU
+implementation in the same precision, \pn{b.knap.l4.fp32.median}\x for large capacities, and
+\pn{a.knap.l4pt.fp32.median}\x faster than an eager PyTorch implementation.
+
+\paragraph{Limitations.} We measure the operators, not the end-to-end training of a model, so the effect
+on a full training run depends on how much of a step the layer takes. All results come from one
+consumer GPU whose FP64 throughput is low, so FP64 results on data-center GPUs may differ substantially.
+The CPU baseline was measured with one and all threads, and the scaling suite shows that an intermediate
+thread count can be faster for single instances with large capacities. Two tables of size $O(BnC)$ remain
+during the VJP, which still limits the largest batch and capacity, and sampling uses the L0 kernel at
+every level.
+
+\paragraph{Future work.} Checkpointing a few rows and recomputing the rest would bring the memory of the
+VJP below $O(BnC)$. Capturing the kernels of a step in a CUDA graph would reduce the launch latency that
+dominates small problems. Further directions are a multi-GPU version for very large batches and an
+end-to-end study of training time in decision-focused learning tasks.

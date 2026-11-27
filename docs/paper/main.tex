@@ -1,0 +1,110 @@
+%% NTU-PP-MiniConf 2026 submission, PPoPP template (acmart sigplan, 10pt).
+%% Build: make (latexmk). Measured numbers, results tables and data figures are written by
+%% notebooks/evaluation.ipynb into generated/ and figures/. Do not edit those files by hand.
+
+%% ---------------- Mode: submission or camera-ready ----------------
+\newif\ifsubmission
+\submissiontrue
+%\submissionfalse
+
+\ifsubmission
+  %% The course requires visible line numbers in the submission, hence the review option.
+  \documentclass[sigplan,10pt,anonymous,review]{acmart}
+  \settopmatter{printfolios=true,printccs=false,printacmref=false}
+\else
+  \documentclass[sigplan,10pt]{acmart}
+\fi
+
+\acmConference[PPoPP '27]{The 32nd ACM SIGPLAN Annual Symposium on
+  Principles and Practice of Parallel Programming}{March 20--24, 2027}
+  {Salt Lake City, UT, USA}
+\acmYear{2027}
+
+\ifsubmission
+  \setcopyright{none}
+  \acmISBN{}
+  \acmDOI{}
+\else
+  \setcopyright{cc}
+  \setcctype{by}
+  \copyrightyear{2027}
+  \acmBooktitle{The 32nd ACM SIGPLAN Annual Symposium on Principles and
+    Practice of Parallel Programming (PPoPP '27), March 20--24, 2027,
+    Salt Lake City, UT, USA}
+  \acmISBN{978-x-xxxx-xxxx-x/2027/03}
+  \acmDOI{10.1145/nnnnnnn.nnnnnnn}
+\fi
+
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{xspace}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,decorations.pathreplacing}
+\graphicspath{{figures/}}
+
+%% Measured numbers: \pn{key} prints a value from generated/numbers.tex. An unknown key stops the build.
+\input{generated/numbers}
+\makeatletter
+\newcommand{\pn}[1]{\@ifundefined{pn@#1}{\PackageError{paper}{Unknown number key #1}{Regenerate
+  generated/numbers.tex with notebooks/evaluation.ipynb or fix the key.}}{\@nameuse{pn@#1}}}
+\makeatother
+\newcommand{\x}{\ensuremath{\times}\xspace}
+\newcommand{\Lz}{L0\xspace}
+\newcommand{\Lo}{L1\xspace}
+\newcommand{\Lt}{L2\xspace}
+\newcommand{\Lh}{L3\xspace}
+\newcommand{\Lf}{L4\xspace}
+\newcommand{\maxo}{\operatorname{max}_\Omega}
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+
+\bibliographystyle{ACM-Reference-Format}
+
+\begin{document}
+
+\title{Parallelizing Differentiable Knapsack and Top-k Dynamic Programs on GPUs}
+
+\author{Anonymous Author(s)}
+\affiliation{%
+  \institution{Anonymous Institution}
+  \country{Taiwan}
+}
+
+\begin{abstract}
+\input{sections/abstract}
+\end{abstract}
+
+\begin{CCSXML}
+<ccs2012>
+   <concept>
+       <concept_id>10010147.10010169.10010170</concept_id>
+       <concept_desc>Computing methodologies~Parallel algorithms</concept_desc>
+       <concept_significance>500</concept_significance>
+   </concept>
+   <concept>
+       <concept_id>10010147.10010257</concept_id>
+       <concept_desc>Computing methodologies~Machine learning</concept_desc>
+       <concept_significance>300</concept_significance>
+   </concept>
+</ccs2012>
+\end{CCSXML}
+\ccsdesc[500]{Computing methodologies~Parallel algorithms}
+\ccsdesc[300]{Computing methodologies~Machine learning}
+
+\keywords{GPU, CUDA, dynamic programming, differentiable optimization, knapsack, top-k}
+
+\maketitle
+
+\input{sections/introduction}
+\input{sections/background}
+\input{sections/design}
+\input{sections/evaluation}
+\input{sections/related}
+\input{sections/conclusion}
+
+\begin{acks}
+The authors used Claude (Anthropic) to assist with this work.
+\end{acks}
+
+\bibliography{references}
+
+\end{document}
