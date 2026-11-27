@@ -118,3 +118,54 @@ def ablation_table(
 ) -> pd.DataFrame:
     """Speedup of every cuda_v2 ladder level over cuda_v1, per ablation shape."""
     return ablation_ratios(df, tag, suite=suite, op=op, dtype=dtype, column="median_ms", level_over_base=False)
+
+
+# -- Nsight Compute profiles (results/<tag>/profile.csv) ------------------------------------------
+PROFILE_KEY = ["backend", "dtype", "constraint", "batch", "n", "capacity"]
+PROFILE_PERCENTS = {
+    "dram_pct": "dram__throughput.avg.pct_of_peak_sustained_elapsed",
+    "sm_pct": "sm__throughput.avg.pct_of_peak_sustained_elapsed",
+    "occupancy_pct": "sm__warps_active.avg.pct_of_peak_sustained_active",
+    "l2_hit_pct": "lts__t_sector_hit_rate.pct",
+}
+
+
+def load_profile(root: Path | str = "results") -> pd.DataFrame:
+    """Every ``root/*/profile.csv`` (one row per kernel launch) with a ``device_tag`` column."""
+    from knapsack_cuda.bench.profiling import PROFILE_COLUMNS, PROFILE_METRICS
+
+    frames = []
+    for path in sorted(Path(root).glob("*/profile.csv")):
+        if path.stat().st_size > 0:
+            frame = pd.read_csv(path, dtype={"error": "string", "backend_config": "string", "kernel": "string"})
+            frame.insert(0, "device_tag", path.parent.name)
+            frames.append(frame)
+    if not frames:
+        return pd.DataFrame(columns=["device_tag", *PROFILE_COLUMNS])
+    df = pd.concat(frames, ignore_index=True)
+    for column in ["batch", "n", "capacity"]:
+        df[column] = pd.to_numeric(df[column], errors="coerce").astype("int64")
+    for column in PROFILE_METRICS:
+        df[column] = pd.to_numeric(df[column], errors="coerce")
+    return df
+
+
+def profile_summary(df: pd.DataFrame) -> pd.DataFrame:
+    """One row per profiled configuration: total kernel time and DRAM traffic of one ``step``,
+    achieved DRAM bandwidth, and time-weighted means of the percentage metrics."""
+    ok = df[df["status"] == "ok"]
+    keys = (["device_tag"] if "device_tag" in ok.columns else []) + PROFILE_KEY
+    columns = [*keys, "kernels", "time_ms", "dram_bytes", "dram_gbps", *PROFILE_PERCENTS]
+    if ok.empty:
+        return pd.DataFrame(columns=columns)
+    records = []
+    for key, group in ok.groupby(keys, sort=False):
+        time_ns = group["gpu__time_duration.sum"]
+        dram = float((group["dram__bytes_read.sum"].fillna(0) + group["dram__bytes_write.sum"].fillna(0)).sum())
+        record = dict(zip(keys, key))
+        record.update(kernels=len(group), time_ms=float(time_ns.sum()) / 1e6, dram_bytes=dram,
+                      dram_gbps=dram / float(time_ns.sum()))  # fmt: skip
+        for name, metric in PROFILE_PERCENTS.items():
+            record[name] = float((group[metric] * time_ns).sum() / time_ns.sum())
+        records.append(record)
+    return pd.DataFrame(records, columns=columns)
