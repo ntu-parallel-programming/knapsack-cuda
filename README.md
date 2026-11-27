@@ -33,7 +33,8 @@ scripts/run_benchmarks.sh      one-command benchmark run
 scripts/run_benchmarks.py      benchmark CLI
 scripts/run_profiling.sh       one-command Nsight Compute profile of the CUDA ladder
 scripts/profile_kernels.py     profiling CLI
-notebooks/evaluation.ipynb     figures from results/
+notebooks/evaluation.ipynb     figures from results/, and the paper's figures, numbers and tables
+docs/paper/                    the MiniConf paper (LaTeX sources and compiled main.pdf)
 results/<device-tag>/          committed benchmark results (one directory per machine)
 tests/                         correctness tests (pytest)
 ```
@@ -370,7 +371,9 @@ The notebook reads every `results/*/` directory and draws the figures with Engli
 Times New Roman. It also saves each figure as PDF and PNG under `notebooks/figures/<device-tag>/`.
 The ablation section shows, for each shape of the `ablation` suite, the speedup of every
 `cuda_v2` level over `cuda_v1` and its measured peak GPU memory relative to `cuda_v1`.
-Set `KNAPSACK_RESULTS_DIR` to read results from elsewhere. To execute it headless:
+Its last section writes the figures (`docs/paper/figures/`), the measured numbers and the results
+tables (`docs/paper/generated/`) of the paper, see `docs/paper/README.md`. Set `KNAPSACK_RESULTS_DIR` to
+read results from elsewhere. To execute it headless:
 
 ```bash
 uv run jupyter nbconvert --to notebook --execute notebooks/evaluation.ipynb --output evaluation.ipynb
