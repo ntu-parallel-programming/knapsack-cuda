@@ -38,6 +38,8 @@ def _row(suite, backend, device, dtype, threads, constraint, reg, op, batch, n, 
         device_tag="rtx4090", suite=suite, backend=backend, device=device, dtype=dtype, threads=threads,
         constraint=constraint, regularizer=reg, op=op, batch=batch, n=n, capacity=capacity, num_samples=0,
         status=status, median_ms=ms if status == "ok" else np.nan, est_table_bytes=8.0 * batch * n * capacity,
+        p10_ms=ms * 0.97 if status == "ok" else np.nan, p90_ms=ms * 1.05 if status == "ok" else np.nan,
+        repeats=5 if status == "ok" else np.nan,
         peak_mem_bytes=np.nan, max_abs_err_value=np.nan, max_abs_err_y=np.nan, max_abs_err_vjp=np.nan,
         backend_config="",
     )  # fmt: skip

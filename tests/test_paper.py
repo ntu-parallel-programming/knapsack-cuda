@@ -91,7 +91,7 @@ def test_write_paper_artifacts_is_deterministic(data, tmp_path):
     second = paper.write_paper_artifacts(df, envs, profile, PROFILE_ENV, "rtx4090", tmp_path / "two")
     names = sorted(p.relative_to(tmp_path / "one").as_posix() for p in first)
     assert names == [
-        "figures/ablation.pdf", "figures/capacity.pdf", "figures/cpu_scaling.pdf", "figures/profile.pdf",
+        "figures/capacity.pdf", "figures/cpu_scaling.pdf", "figures/profile.pdf",
         "figures/speedup_heatmaps.pdf", "figures/step_vs_n.pdf", "generated/numbers.tex",
         "generated/tab_ablation.tex", "generated/tab_accuracy.tex", "generated/tab_platform.tex",
         "generated/tab_summary.tex",
@@ -120,3 +120,16 @@ def test_tie_sensitivity_small_problem(monkeypatch):
     result = paper.tie_sensitivity("shannon", shape=("knapsack", 4, 6, 16))
     assert set(result) == {"max_vjp_change", "share_changed", "max_y_change"}
     assert result["max_vjp_change"] < 1e-6 and np.isfinite(result["max_y_change"])
+
+
+def test_cpu_best_uses_fp64_when_it_beats_fp32(data):
+    df, _, _ = data
+    df = df.copy()
+    slow = (df["backend"] == "numba_opt") & (df["dtype"] == "float32") & (df["batch"] == 1) & (df["suite"] == "a")
+    df.loc[slow, "median_ms"] *= 100  # an FP32 run far slower than the FP64 one
+    best = paper.cpu_best(df, "rtx4090")
+    rows = best[(best["suite"] == "a") & (best["batch"] == 1) & (best["dtype"] == "float32")]
+    assert set(rows["cpu_dtype"]) == {"float64"}
+    fp64 = best[(best["suite"] == "a") & (best["batch"] == 1) & (best["dtype"] == "float64")]
+    merged = rows.merge(fp64, on=paper.CASE, suffixes=("_32", "_64"))
+    assert (merged["cpu_ms_32"] == merged["cpu_ms_64"]).all()

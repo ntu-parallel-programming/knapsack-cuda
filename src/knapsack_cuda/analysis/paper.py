@@ -102,20 +102,29 @@ def _tagged(df: pd.DataFrame, tag: str) -> pd.DataFrame:
 
 
 def cpu_best(df: pd.DataFrame, tag: str, backend: str = "numba_opt") -> pd.DataFrame:
-    """Per case and precision, the fastest measured thread count of a CPU backend.
+    """Per case and target precision, the fastest measured run of a CPU backend that is at least as precise.
 
-    Columns: ``CASE + ["dtype", "cpu_ms", "cpu_threads"]``.
+    For FP64 this is the faster thread count in FP64. For FP32 it is the fastest run in FP32 or FP64,
+    because an FP64 result serves wherever an FP32 one does (and the FP32 baseline was measured with all
+    threads only, where narrow rows can be slower than FP64 with one thread).
+    Columns: ``CASE + ["dtype", "cpu_ms", "cpu_threads", "cpu_dtype"]``.
     """
+    columns = [*CASE, "dtype", "cpu_ms", "cpu_threads", "cpu_dtype"]
     ok = ok_rows(_tagged(df, tag))
     rows = ok[(ok["backend"] == backend) & (ok["device"] == "cpu")]
     if rows.empty:
-        return pd.DataFrame(columns=[*CASE, "dtype", "cpu_ms", "cpu_threads"])
-    best = rows.loc[rows.groupby([*CASE, "dtype"])["median_ms"].idxmin()]
-    return best[[*CASE, "dtype", "median_ms", "threads"]].rename(columns={"median_ms": "cpu_ms", "threads": "cpu_threads"})
+        return pd.DataFrame(columns=columns)
+    best = rows.loc[rows.groupby([*CASE, "dtype"])["median_ms"].idxmin()][[*CASE, "dtype", "median_ms", "threads"]]
+    best = best.rename(columns={"median_ms": "cpu_ms", "threads": "cpu_threads"}).assign(cpu_dtype=best["dtype"])
+    fp64 = best[best["dtype"] == "float64"]
+    as_fp32 = fp64.assign(dtype="float32")
+    both = pd.concat([best, as_fp32], ignore_index=True)
+    out = both.loc[both.groupby([*CASE, "dtype"])["cpu_ms"].idxmin()]
+    return out[columns].reset_index(drop=True)
 
 
 def gpu_speedups(df: pd.DataFrame, tag: str, backends: Iterable[str], op: str = "step") -> pd.DataFrame:
-    """Speedup of GPU variants over the best Numba-Opt run in the same precision, per case."""
+    """Speedup of GPU variants over the best Numba-Opt run of at least their precision (``cpu_best``), per case."""
     ok = ok_rows(_tagged(df, tag))
     gpu = ok[ok["backend"].isin(list(backends)) & (ok["device"] == "cuda") & (ok["op"] == op)]
     merged = gpu.merge(cpu_best(df, tag), on=[*CASE, "dtype"], how="inner")
@@ -242,6 +251,9 @@ def paper_numbers(
     for suite in ("a", "b", "ablation", "cpu_scaling"):
         nums.put(f"cases.{suite.replace('_', '')}", fmt_int((tagged["suite"] == suite).sum()), f"rows of suite {suite}")
     nums.put("cases.total", fmt_int(len(tagged)), "rows of all suites")
+    nums.put("cases.measured", fmt_int((tagged["status"] == "ok").sum()), "rows of all suites with status ok")
+    shapes = tagged[tagged["suite"].isin(["a", "b"])].drop_duplicates(["suite", "constraint", "batch", "n", "capacity"])
+    nums.put("cases.shapes", fmt_int(len(shapes)), "distinct (suite, constraint, B, n, C) of suites a and b")
 
     # Headline speedups of the training step.
     stats = headline_stats(df, tag)
@@ -258,6 +270,22 @@ def paper_numbers(
         rows = allsp[(allsp["suite"] == "a") & (allsp["dtype"] == dtype)]["speedup"]
         nums.put(f"a.l4.{PRECISION[dtype].lower()}.slow", fmt_pct((rows < 1).mean() * 100),
                  f"suite a step cuda_v3 {dtype}: % slower than best numba_opt")  # fmt: skip
+    for key, suite, constraint in WORKLOADS[:2]:
+        rows = allsp[(allsp["suite"] == suite) & (allsp["constraint"] == constraint)]
+        for (dtype, batch), group in rows.groupby(["dtype", "batch"]):
+            st = _summary_stats(group["speedup"])
+            p = PRECISION[dtype].lower()
+            nums.put(f"{key}.l4.{p}.b{batch}.median", fmt_x(st["median"]), f"{key} step cuda_v3 {dtype} B={batch}: median speedup")
+            nums.put(f"{key}.l4.{p}.b{batch}.slow", fmt_pct(st["slow"]), f"{key} step cuda_v3 {dtype} B={batch}: % slower")
+    steps = ok_rows(tagged)
+    steps = steps[steps["suite"].isin(["a", "b"]) & (steps["op"] == "step") & (steps["device"] == "cuda")]
+    spread = (steps["p90_ms"] - steps["p10_ms"]) / steps["median_ms"] * 100
+    nums.put("var.spread50", fmt_pct(spread.median()), "GPU step rows of suites a+b: median of (p90-p10)/median in %")
+    nums.put("var.spread90", fmt_pct(spread.quantile(0.9)), "GPU step rows of suites a+b: 90th percentile of (p90-p10)/median in %")
+    short = steps["median_ms"] < 1.0
+    nums.put("var.spread90.short", fmt_pct(spread[short].quantile(0.9)), "same, steps under 1 ms only")
+    nums.put("var.spread90.long", fmt_pct(spread[~short].quantile(0.9)), "same, steps of at least 1 ms only")
+    nums.put("var.repeats.min", str(int(tagged.loc[tagged["status"] == "ok", "repeats"].min())), "fewest timed calls of a measured row")
     for key, suite, constraint in WORKLOADS:
         pt = pair_speedups(df, tag, "cuda_v3", "torch_naive")
         pt = pt[(pt["suite"] == suite) & (pt["constraint"] == constraint)]
@@ -270,11 +298,15 @@ def paper_numbers(
     # How often one thread beats all threads in the CPU baseline.
     cpu = ok_rows(tagged)
     cpu = cpu[(cpu["backend"] == "numba_opt") & (cpu["op"] == "step") & cpu["suite"].isin(["a", "b"])]
-    wide = cpu.pivot_table(index=[*CASE, "dtype"], columns="threads", values="median_ms").dropna()
+    wide = cpu[cpu["dtype"] == "float64"].pivot_table(index=CASE, columns="threads", values="median_ms").dropna()
     if not wide.empty and wide.shape[1] >= 2:
         one, most = wide.columns.min(), wide.columns.max()
-        nums.put("cpu.onebest", fmt_pct((wide[one] < wide[most]).mean() * 100),
-                 "suites a+b step: % of cases where numba_opt 1T beats all threads")  # fmt: skip
+        nums.put("cpu.onebest.fp64", fmt_pct((wide[one] < wide[most]).mean() * 100),
+                 "suites a+b step FP64 (both thread counts measured): % of cases where 1T beats all threads")  # fmt: skip
+    f32 = cpu_best(df, tag)
+    f32 = f32[(f32["dtype"] == "float32") & f32["suite"].isin(["a", "b"]) & (f32["op"] == "step")]
+    nums.put("cpu.fp32from64", fmt_pct((f32["cpu_dtype"] == "float64").mean() * 100),
+             "suites a+b step: % of cases whose FP32 baseline is an FP64 run")  # fmt: skip
 
     # Worked examples (knapsack, Shannon, step).
     ok = ok_rows(tagged)
@@ -353,6 +385,17 @@ def paper_numbers(
             tiles, threads = str(cfg["backend_config"]).split()[0][4:].split("x")
             nums.put(f"abl.tiles.{p}", tiles, f"cuda_v3 {dtype} blocks per instance at the B=1 ablation shape")
             nums.put(f"abl.tilethreads.{p}", threads, f"cuda_v3 {dtype} threads per block at the B=1 ablation shape")  # fmt: skip
+    s1 = ok[(ok["suite"] == "ablation") & (ok["op"] == "step") & (ok["dtype"] == "float32") & (ok["batch"] == 256)
+            & (ok["constraint"] == "knapsack")].set_index("backend")  # fmt: skip
+    if {"cuda_v2", "cuda_v3"} <= set(s1.index) and s1.loc["cuda_v2", "backend_config"] == s1.loc["cuda_v3", "backend_config"]:
+        diff = abs(s1.loc["cuda_v3", "median_ms"] / s1.loc["cuda_v2", "median_ms"] - 1) * 100
+        nums.put("abl.s1.samelaunch", fmt_pct(diff), "S1 FP32: % difference of the L3 and L4 medians, which run the same launch")
+    s2 = ok[(ok["suite"] == "ablation") & (ok["op"] == "step") & (ok["dtype"] == "float32") & (ok["batch"] == 1024)].set_index("backend")
+    for backend in ("cuda_v2_fused", "cuda_v2"):
+        if backend in s2.index:
+            label = str(s2.loc[backend, "backend_config"]).split()[0]
+            nums.put(f"abl.s2.{LEVELS[backend].lower()}.threads", label.replace("block", "").replace("warp", ""),
+                     f"S2 FP32 {backend}: threads per group of the VJP launch ({label})")  # fmt: skip
 
     # Hardware counters.
     if profile is not None and not profile.empty:
@@ -372,6 +415,9 @@ def paper_numbers(
             name = LEVELS[backend].lower()
             nums.put(f"prof.dram.{name}.min", fmt_x(rel.min()), f"DRAM bytes {backend}/cuda_v1, min over shapes and precisions")
             nums.put(f"prof.dram.{name}.max", fmt_x(rel.max()), f"DRAM bytes {backend}/cuda_v1, max")
+            rel32 = rel[rel.index.get_level_values("dtype") == "float32"]
+            nums.put(f"prof.dram.{name}.fp32.min", fmt_x(rel32.min()), f"DRAM bytes {backend}/cuda_v1, FP32 only, min")
+            nums.put(f"prof.dram.{name}.fp32.max", fmt_x(rel32.max()), f"DRAM bytes {backend}/cuda_v1, FP32 only, max")
 
         def prof(backend, dtype, batch, n, column):
             row = _one(summary, backend=backend, dtype=dtype, batch=batch, n=n)
@@ -392,7 +438,7 @@ def paper_numbers(
         nums.put("prof.fp32.sm.min", fmt_pct(fp32["sm_pct"].min()), "same, min")
         for backend in ("cuda_v2", "cuda_v3"):
             name = LEVELS[backend].lower()
-            for column, label in (("sm_pct", "sm"), ("dram_pct", "dram"), ("dram_gbps", "gbps")):
+            for column, label in (("sm_pct", "sm"), ("dram_pct", "dram"), ("dram_gbps", "gbps"), ("l2_hit_pct", "l2")):
                 value = prof(backend, "float32", 1, 100, column)
                 nums.put(f"prof.b1.{name}.{label}", fmt_ms(value) if label == "gbps" else fmt_pct(value) if value >= 1 else fmt_x(value),
                          f"{backend} FP32 B=1 n=100 C=1e5 {column}")  # fmt: skip
@@ -419,6 +465,11 @@ def paper_numbers(
         nums.put("cpu.large.bestthreads", str(int(best_t)), "thread count with the fastest large-C step")
         nums.put("cpu.large.best", fmt_ms(larges[best_t]), "its time (ms)")
         nums.put("cpu.large.toppenalty", fmt_x(larges[top] / larges[best_t]), "all-thread time / best-thread time at large C")
+        b_row = _one(ok, suite="b", backend="numba_opt", dtype="float64", batch=1, n=1000, capacity=100_000,
+                     regularizer="shannon", op="step", threads=top)  # fmt: skip
+        if b_row is not None:
+            nums.put("cpu.large.b.penalty", fmt_x(float(b_row["median_ms"]) / larges[best_t]),
+                     "suite b all-thread FP64 time of the same shape / best-thread time of the scaling suite")  # fmt: skip
         nums.put("cpu.ref.slowdown", fmt_x(scaling("numba_ref", 256, 100, top) / scaling("numba_ref", 256, 100, 1)), "Official all-thread / 1T time")
         nums.put("cpu.ref.over.opt", fmt_x(scaling("numba_ref", 256, 100, 1) / s1), "Official 1T / Numba-Opt 1T time")
         weak = cs[(cs["backend"] == "numba_opt") & (cs["n"] == 100) & (cs["batch"] == 32 * cs["threads"])].set_index("threads")["median_ms"]
@@ -780,15 +831,22 @@ def fig_cpu_scaling(df, tag, env):
     return fig
 
 
+LEVEL_HATCH = dict(zip(CUDA_BACKENDS, ("", "", "////", "....", "xxxx")))
+LEVEL_MARKER = dict(zip(CUDA_BACKENDS, ("o", "s", "^", "D", "P")))
+
+
 def fig_profile(df, profile, tag):
-    """F6: DRAM traffic of one step relative to L0, and SM against DRAM throughput for every configuration."""
+    """F6: DRAM traffic of one step relative to L0, and SM against DRAM throughput for every configuration.
+
+    Levels differ in colour and in hatching (bars) or marker shape (points), so the figure reads in grey.
+    """
     if profile is None or profile.empty:
         return None
     summary = profile_summary(_tagged(profile, tag))
     if summary.empty:
         return None
     key = ["dtype", "constraint", "batch", "n", "capacity"]
-    fig, (ax_t, ax_s) = plt.subplots(1, 2, figsize=(PAGE, 2.5), layout="constrained", width_ratios=(1.2, 1.0))
+    fig, (ax_t, ax_s) = plt.subplots(1, 2, figsize=(PAGE, 2.6), layout="constrained", width_ratios=(1.2, 1.0))
     shapes = [s for s in ABLATION_SHAPES if ((summary["constraint"] == s[0]) & (summary["batch"] == s[1])
                                               & (summary["n"] == s[2]) & (summary["capacity"] == s[3])).any()]  # fmt: skip
     levels = list(CUDA_BACKENDS[1:])
@@ -799,26 +857,36 @@ def fig_profile(df, profile, tag):
     for k, backend in enumerate(levels):
         level = fp32[fp32["backend"] == backend]["dram_bytes"]
         rel = [float(level.get(s, np.nan) / base.get(s, np.nan)) for s in shapes]
-        ax_t.bar(x + (k - (len(levels) - 1) / 2) * width, rel, width=width * 0.92, color=backend_color(backend))
+        ax_t.bar(x + (k - (len(levels) - 1) / 2) * width, rel, width=width * 0.92, color=backend_color(backend),
+                 hatch=LEVEL_HATCH[backend], edgecolor="white", linewidth=0.0, label=LEVELS[backend])  # fmt: skip
     ax_t.axhline(1.0, color=MUTED, linewidth=0.8, linestyle=(0, (4, 3)))
     ax_t.set_xticks(x, [SHAPE_IDS[s] for s in shapes])
     ax_t.set_xlabel("Ablation shape")
     ax_t.set_ylabel("DRAM bytes relative to L0 (FP32)")
-    ax_t.set_ylim(0, 1.15)
+    ax_t.set_ylim(0, 1.3)
     ax_t.grid(axis="x", visible=False)
+    ax_t.legend(loc="upper center", ncols=len(levels), handlelength=1.6, columnspacing=1.0)
     for backend in CUDA_BACKENDS:
-        for dtype, marker in (("float32", "o"), ("float64", "s")):
+        color = backend_color(backend)
+        for dtype in ("float32", "float64"):
             rows = summary[(summary["backend"] == backend) & (summary["dtype"] == dtype)]
-            ax_s.scatter(rows["dram_pct"], rows["sm_pct"], marker=marker, s=16, color=backend_color(backend),
-                         edgecolors="white", linewidths=0.4, zorder=3)  # fmt: skip
+            ax_s.scatter(rows["dram_pct"], rows["sm_pct"], marker=LEVEL_MARKER[backend], s=22, zorder=3,
+                         facecolors=color if dtype == "float32" else "white", edgecolors=color, linewidths=0.9)  # fmt: skip
+    s7 = ABLATION_SHAPES[-1]
+    for backend in ("cuda_v2", "cuda_v3"):
+        row = _one(summary, backend=backend, dtype="float32", constraint=s7[0], batch=s7[1], n=s7[2], capacity=s7[3])
+        if row is not None:
+            ax_s.annotate(f"S7, {LEVELS[backend]}", (row["dram_pct"], row["sm_pct"]), xytext=(6, 4),
+                          textcoords="offset points", fontsize=8, color=TEXT)  # fmt: skip
     ax_s.set_xlabel("DRAM throughput (% of peak)")
     ax_s.set_ylabel("SM throughput (% of peak)")
     ax_s.set_xlim(0, 100)
     ax_s.set_ylim(0, 100)
-    handles = [Patch(color=backend_color(b), label=LEVELS[b]) for b in CUDA_BACKENDS]
+    handles = [Line2D([], [], marker=LEVEL_MARKER[b], color=backend_color(b), linestyle="none", label=LEVELS[b])
+               for b in CUDA_BACKENDS]  # fmt: skip
     handles += [Line2D([], [], marker="o", color=MUTED, linestyle="none", label="FP32"),
-                Line2D([], [], marker="s", color=MUTED, linestyle="none", label="FP64")]  # fmt: skip
-    fig.legend(handles=handles, loc="outside upper center", ncols=len(handles))
+                Line2D([], [], marker="o", markerfacecolor="white", color=MUTED, linestyle="none", label="FP64")]  # fmt: skip
+    ax_s.legend(handles=handles, loc="upper right", ncols=2, handletextpad=0.3, columnspacing=0.8, borderaxespad=0.3)
     return fig
 
 
@@ -860,7 +928,6 @@ def write_paper_artifacts(
             "step_vs_n": lambda: fig_step_vs_n(df, tag),
             "speedup_heatmaps": lambda: fig_speedup_heatmaps(df, tag),
             "capacity": lambda: fig_capacity(df, tag, env),
-            "ablation": lambda: fig_ablation(df, tag),
             "cpu_scaling": lambda: fig_cpu_scaling(df, tag, env),
             "profile": lambda: fig_profile(df, profile, tag),
         }
