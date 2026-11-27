@@ -4,8 +4,9 @@
 configuration. The backend, the problem and the cotangent ``z`` are built exactly as the benchmark
 runner builds them. The untimed preparation (compilation, autotuning, allocator warm-up) runs first,
 so only the kernels of one ``step`` (Algorithms 1, 2 and 4) run between ``cudaProfilerStart`` and
-``cudaProfilerStop``. The launch configuration of each kernel family is printed as one JSON line
-prefixed with ``PROFILE_ONE``.
+``cudaProfilerStop``. ``--launches`` pins the launch configuration of each kernel family (the one
+the benchmark tuned and timed) so that cuda_v2 and cuda_v3 do not tune again. The launch used by each
+family is printed as one JSON line prefixed with ``PROFILE_ONE`` and written to ``--json-out``.
 
     python -m knapsack_cuda.bench.profile_one --backend cuda_v3 --dtype float32 \\
         --constraint knapsack --batch 1 --n 100 --capacity 100000
@@ -17,6 +18,7 @@ import argparse
 import json
 import sys
 from collections.abc import Callable
+from pathlib import Path
 
 import numpy as np
 
@@ -54,10 +56,12 @@ def run_profiled_step(
     start: Callable[[], None] | None = None,
     stop: Callable[[], None] | None = None,
     warm_steps: int = 2,
+    launches: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Prepare like the benchmark runner, then run one ``step`` between ``start()`` and ``stop()``.
 
-    Returns the launch configuration the backend used for each kernel family.
+    ``launches`` (family -> label, e.g. ``{"value": "block256"}``) replaces the autotuning of
+    cuda_v2 and cuda_v3. Returns the launch configuration the backend used for each kernel family.
     """
     if start is None or stop is None:
         start, stop = _cuda_profiler()
@@ -67,6 +71,10 @@ def run_profiled_step(
     backend = get_backend(backend_name, device=device, dtype=dtype)
     inputs = backend.prepare(problem)
     z = backend.to_device(z_np)
+    if launches:
+        if not hasattr(backend, "pin_launches"):
+            raise ValueError(f"{backend_name} has no tuned launch configuration to pin")
+        backend.pin_launches(inputs, REGULARIZER, launches)
     backend.warm_up(inputs, REGULARIZER, GAMMA)
     for _ in range(warm_steps):
         backend.step(inputs, z, REGULARIZER, GAMMA)
@@ -88,13 +96,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--n", type=int, required=True)
     parser.add_argument("--capacity", type=int, required=True)
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--launches", default="", help="pinned launches, e.g. value=block256,layer=warp32,vjp=block64")
+    parser.add_argument("--json-out", default=None, help="also write the launches used to this JSON file")
     parser.add_argument("--no-profiler", action="store_true", help="do not call cudaProfilerStart/Stop (tests)")
     args = parser.parse_args(argv)
     noop = (lambda: None, lambda: None) if args.no_profiler else (None, None)
+    pinned = dict(item.split("=", 1) for item in args.launches.split(",") if item)
     launches = run_profiled_step(
         args.backend, args.dtype, args.constraint, args.batch, args.n, args.capacity,
-        device=args.device, start=noop[0], stop=noop[1],
+        device=args.device, start=noop[0], stop=noop[1], launches=pinned or None,
     )  # fmt: skip
+    if args.json_out:
+        Path(args.json_out).write_text(json.dumps(launches))
     print(PREFIX + json.dumps(launches), flush=True)
     return 0
 

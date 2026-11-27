@@ -308,14 +308,25 @@ measured case:
 
 `bash scripts/run_profiling.sh` collects hardware counters with Nsight Compute (`ncu`) for one
 `step` (value, layer and VJP kernels) of every `ablation` shape, every ladder level (`cuda_v1` to
-`cuda_v3`) and both precisions: 70 configurations in about half an hour. Each configuration runs
-in its own `ncu` process: the backend, problem and autotuning are prepared exactly as in the
-benchmark, and only the kernels of one `step` are profiled (`--profile-from-start off` with
-`cudaProfilerStart/Stop`). The counters are: kernel time, DRAM bytes read and written, DRAM and SM
-throughput as a percentage of peak, achieved occupancy, L2 hit rate, and the launch configuration
-(grid, block, registers, shared memory). `ncu` locks the clocks to base clocks and flushes the caches
-between replay passes (its defaults), so the kernel times are slightly longer than in the benchmark.
-`--clock-control none` keeps the boost clocks (for systems where locking the clocks fails).
+`cuda_v3`) and both precisions: 70 configurations in about half an hour. Each configuration runs in
+its own `ncu` process. The backend, problem and cotangent are prepared exactly as in the benchmark,
+and only the kernels of one `step` are profiled (`--profile-from-start off` with
+`cudaProfilerStart/Stop`). `cuda_v2` and `cuda_v3` do not tune again: they run the launch
+configuration of each kernel family that the `ablation` suite tuned and timed (read from
+`results/<device-tag>/ablation.csv`), so the profile describes the kernels that were measured
+(`--tune` tunes instead).
+
+The counters are: kernel time, DRAM bytes read and written, DRAM and SM throughput as a percentage of
+peak, achieved occupancy, L2 hit rate and L2 sectors, and the launch configuration (grid, block,
+registers, shared memory). Two `ncu` defaults shape what they mean:
+
+* The clocks are locked to the base clocks, not the boost clocks of the benchmark, so kernel times are
+  longer than the measured ones (`--clock-control none` keeps the boost clocks, for systems where
+  locking fails).
+* The caches are flushed before every replay pass, so each kernel starts with a cold L2. In the
+  benchmark's `step`, layer and VJP can find part of the Q table still in the 72 MB L2 when it fits
+  (the smaller ablation shapes), so their DRAM reads and L2 hit rate in the profile are an upper and
+  a lower bound for those shapes.
 
 Prerequisites:
 
@@ -323,22 +334,31 @@ Prerequisites:
   in `$CUDA_HOME/bin`, `/usr/local/cuda/bin`, `$CUDA_HOME/nsight-compute-*` and
   `/opt/nvidia/nsight-compute/*`, or takes `--ncu PATH`.
 * Under WSL2, profiling needs Windows 11 and an NVIDIA driver of version 525 or later, and the
-  counters must be enabled on Windows: NVIDIA Control Panel, *Desktop > Enable Developer Settings*,
-  then *Developer > Manage GPU Performance Counters > Allow access to the GPU performance counters to
-  all users*. Without it the run stops with `ERR_NVGPUCTRPERM` and prints these instructions.
+  counters must be enabled on Windows (they are restricted to administrators by default): NVIDIA
+  Control Panel, *Desktop > Enable Developer Settings*, then *Developer > Manage GPU Performance
+  Counters > Allow access to the GPU performance counters to all users*. Without it the run stops at
+  once with `ERR_NVGPUCTRPERM` and prints these instructions.
 
 ```bash
 bash scripts/run_profiling.sh             # all configurations
 bash scripts/run_profiling.sh --resume    # keep the finished configurations, retry failed ones
 ```
 
+The script first runs one small step without the profiler, so a broken environment fails within
+seconds. If the first configuration fails under `ncu`, the run stops there with the message. Later
+failures are recorded and the run continues. A configuration counts as failed if `ncu` reports an
+error, the launches differ from the benchmark's, or a kernel family is missing from the report.
+
 `results/<device-tag>/profile.csv` holds one row per profiled kernel launch: the configuration
-(`backend, dtype, constraint, batch, n, capacity`), `status` and `error`, the launch configuration
-the backend chose for each kernel family (`backend_config`), the kernel name, and one column per
-metric (`gpu__time_duration.sum` in ns, `dram__bytes_read.sum` in bytes, and so on). A failed
-configuration is one row with `status=error`. `profile_env.json` records the `ncu` version, GPU,
-driver, git commit and options. `knapsack_cuda.analysis.load.profile_summary` adds up the kernels of
-each configuration (time, DRAM traffic, achieved bandwidth, time-weighted percentages).
+(`backend, dtype, constraint, batch, n, capacity`), `status` and `error`, the launch of each kernel
+family (`backend_config`) and where it came from (`launch_source`: `benchmark`, `tuned`, or `fixed`
+for the levels without tuning), the kernel name, and one column per metric (`gpu__time_duration.sum`
+in ns, `dram__bytes_read.sum` in bytes, and so on). A failed configuration is one row with
+`status=error`. The file is rewritten atomically after every configuration. `profile_env.json`
+records the `ncu` version, GPU, driver, git commit and options of every run.
+`knapsack_cuda.analysis.load.profile_summary` adds up the kernels of each configuration (time, DRAM
+traffic, achieved bandwidth) and averages the percentages (weighted by kernel time, the L2 hit rate by
+L2 sectors).
 
 ## Evaluation notebook
 

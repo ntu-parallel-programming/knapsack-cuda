@@ -6,6 +6,9 @@ results/<tag>/profile_env.json. Run through scripts/run_profiling.sh, or:
     uv run python scripts/profile_kernels.py              # all 70 configurations
     uv run python scripts/profile_kernels.py --resume     # keep finished ones, retry failed ones
     uv run python scripts/profile_kernels.py --only cuda_v3 --ncu /usr/local/cuda/bin/ncu
+
+cuda_v2 and cuda_v3 run the launch configurations that the ablation suite tuned and timed
+(results/<tag>/ablation.csv), so the profile describes the measured kernels. --tune tunes again.
 """
 
 from __future__ import annotations
@@ -25,6 +28,16 @@ from knapsack_cuda.bench.profiling import (
 )
 
 
+def _torch_gpu_name() -> str | None:
+    """The GPU name as the benchmark records it, when nvidia-smi is not available."""
+    try:
+        import torch
+
+        return torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
+    except Exception:  # noqa: BLE001 - only used to name the results directory
+        return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", default="results", help="results root (default: results)")
@@ -37,6 +50,9 @@ def main(argv: list[str] | None = None) -> int:
         "--clock-control", default="base", choices=("base", "none"), help="ncu clock control (default: lock to base)"
     )
     parser.add_argument("--timeout", type=float, default=1800.0, help="seconds per configuration")
+    parser.add_argument(
+        "--tune", action="store_true", help="let cuda_v2/cuda_v3 tune again instead of using ablation.csv's launches"
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -52,13 +68,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"unknown backends: {', '.join(sorted(unknown))}", file=sys.stderr)
             return 2
         configs = [c for c in configs if c.backend in wanted]
-    tag = args.tag or device_tag({"gpu_name": gpu_name_and_driver()[0]})
+    tag = args.tag or device_tag({"gpu_name": gpu_name_and_driver()[0] or _torch_gpu_name()})
     out_dir = Path(args.out) / tag
     print(f"results -> {out_dir / 'profile.csv'} (ncu: {ncu})", flush=True)
     try:
         counts = run_profiling(
             out_dir, ncu=ncu, resume=args.resume, configs=configs, replay_mode=args.replay_mode,
-            clock_control=args.clock_control, timeout_s=args.timeout, log=lambda line: print(line, flush=True),
+            clock_control=args.clock_control, timeout_s=args.timeout, pin_launches=not args.tune,
+            log=lambda line: print(line, flush=True),
         )  # fmt: skip
     except CounterPermissionError as exc:
         print(exc, file=sys.stderr)

@@ -84,6 +84,17 @@ class _GridLevel(_TunedLevel):
         if self._mode == "auto" and self._key("value", inputs, regularizer) not in self._grid_decisions:
             self._tune(inputs, regularizer, gamma)
 
+    def pin_launches(self, inputs: Inputs, regularizer: str, launches: dict[str, str]) -> None:
+        from knapsack_cuda.backends._tuning import LaunchConfig
+
+        batch = int(inputs.theta.shape[0])
+        for family, label in launches.items():
+            cfg = LaunchConfig.parse(label)
+            self._check_launch(cfg)
+            if cfg.tiles > 1:
+                self._check_capacity(cfg, batch)
+            self._grid_decisions[self._key(family, inputs, regularizer)] = cfg
+
     def _tune(self, inputs: Inputs, regularizer: str, gamma: float) -> None:
         from knapsack_cuda.backends._tuning import GRID_SWITCH_MARGIN, grid_candidates
 
