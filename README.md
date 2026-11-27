@@ -19,12 +19,15 @@ src/knapsack_cuda/
     numba_ref.py               official code "as published"
     numba_opt.py               fixed CPU baseline (headline denominator)
     torch_naive.py             PyTorch eager framework baseline (CPU / CUDA)
-    cuda_v1.py                 our CUDA kernels (and their CPU emulation for tests)
+    cuda_v1.py                 our first CUDA kernels (and their CPU emulation for tests)
+    cuda_v2.py                 the optimisation ladder cuda_v2_rows, cuda_v2_fused, cuda_v2
+    _tuning.py                 launch-configuration autotuner of cuda_v2
   csrc/                        CUDA / C++ sources of the kernels (shared kernel bodies)
   layers.py                    differentiable layer (torch.autograd.Function)
   bench/                       timing, guards, suites, runner, CLI
   analysis/                    loading results and drawing figures
-scripts/gpu_smoke.sh           five-minute GPU check before the overnight run
+scripts/gpu_smoke.sh           short GPU check before the overnight run
+scripts/check_kernels_sanitizer.py  runs every cuda_v2 kernel once (for compute-sanitizer)
 scripts/run_benchmarks.sh      one-command benchmark run
 scripts/run_benchmarks.py      benchmark CLI
 notebooks/evaluation.ipynb     figures from results/
@@ -62,8 +65,31 @@ brute-force enumeration (`tests/`).
 * the row sums of Algorithm 2 and of the VJP as block reductions, and one thread per sample for
   Algorithm 3.
 
-Later versions (shared-memory rows, fewer tables, fusion, multi-block instances) are added as
-further backends (`cuda_v2`, ...), so the notebook shows each optimisation step.
+### Optimisation ladder (`cuda_v2`)
+
+The optimised kernels are a ladder of backends. Each level adds one optimisation to the previous
+one, so the `ablation` suite can attribute the speedup and the memory saving to each step:
+
+| Level | Backend | Adds | Tables kept (value, layer, vjp) |
+|---|---|---|---|
+| L0 | `cuda_v1` | baseline kernels described above | 2, 3, 5 |
+| L1 | `cuda_v2_rows` | the DP row recurrences run on two row buffers per instance in shared memory, so the V table is gone | 1, 2, 4 |
+| L2 | `cuda_v2_fused` | the row sums of `y` and of the VJP are fused into the sweeps, and the VJP recomputes E on the fly, so only Q and V-dot are stored | 1, 1, 2 |
+| L3 | `cuda_v2` | narrow rows run as one warp per instance (several instances per block), and the launch configuration is autotuned per shape | 1, 1, 2 |
+
+"Tables kept" counts the (B, n+1, C+1) tables resident while an op runs, which is what the
+memory guard uses, so `cuda_v2` reaches configurations that `cuda_v1` cannot (e.g. B = 1024,
+n = 1000 in FP32). Rows that do not fit in shared memory (the opt-in limit is 99 KB per block on
+sm_89) fall back to two or four rows of global scratch per instance. That keeps the table savings
+but not the speed of shared memory. Several blocks per instance for very large C are left to a
+later version. Sampling (Algorithm 3) uses the `cuda_v1` kernel at every level.
+
+`cuda_v2` chooses, per shape (batch size and row width), between warp groups and block groups of
+64 to 1024 threads. Before a configuration is measured, each candidate is timed on a probe with
+the same batch and width but only enough rows to overflow the L2 cache a few times, and the fastest
+is used. The choice is recorded in `backend_config` (e.g. `warp32 groups=4 rows=shared`).
+`launch="warp32"` or `launch="block256"` forces a configuration, and `launch="heuristic"` uses a
+fixed rule: warp groups for rows of up to 128 columns, otherwise one block per instance.
 
 The extension is compiled on first use with `torch.utils.cpp_extension` (cached in
 `~/.cache/torch_extensions`). It needs `nvcc` from a CUDA Toolkit whose major version matches
@@ -78,16 +104,26 @@ from knapsack_cuda.layers import knapsack_layer
 y = knapsack_layer(theta, weights, capacity, gamma=1.0, regularizer="tsallis")  # (B, n), differentiable
 ```
 
-On CUDA tensors this runs `cuda_v1`, on CPU tensors `torch_naive`.
+On CUDA tensors this runs `cuda_v2` with the fixed launch rule, so results are reproducible from
+run to run and no tuning happens inside a training step. On CPU tensors it runs `torch_naive`. To
+autotune instead, pass `backend=get_backend("cuda_v2", device="cuda", dtype="float32", launch="auto")`.
 
 ### Verification without a GPU
 
-The kernel bodies (`csrc/dp_bodies.h`) are written once against a small block context, and the
-same source also runs on the CPU: the emulator executes every block with several OS threads and
-a barrier that reports divergent `__syncthreads()` instead of hanging. The test suite runs every
-backend test on this emulation (`cuda_v1_emu`) and compiles all kernels and the extension sources
-with `nvcc` for sm_89 when `nvcc` is installed. What only a GPU can show (real launches, timing,
-memory, device numerics) is covered by `scripts/gpu_smoke.sh` and the CUDA tests.
+The kernel bodies (`csrc/dp_bodies.h`, `csrc/dp_bodies_v2.h`) are written once against a small
+block or group context, and the same source also runs on the CPU: the emulator executes every
+block with several OS threads and a barrier that reports divergent `__syncthreads()` instead of
+hanging. The test suite runs every backend test on this emulation (`cuda_v1_emu`, `cuda_v2_rows_emu`,
+`cuda_v2_fused_emu`, `cuda_v2_emu`) and compiles all kernels and the extension sources with `nvcc`
+for sm_89 when `nvcc` is installed.
+
+For the v2 kernels the emulator also runs the threads of a group one at a time between barriers,
+in forward or reverse order, and fills every row buffer with NaN before a launch. A missing barrier
+then lets one thread read a row its neighbours have not written yet, which gives a wrong result on
+every run instead of a rare race. The rules that choose shared or global rows and the number of
+instances per block are a torch-free header (`csrc/dp_launch.h`) tested on the CPU. What only a GPU
+can show (real launches, timing, memory, device numerics) is covered by `scripts/gpu_smoke.sh` and
+the CUDA tests.
 
 ## Setup on the RTX 4090 machine (Windows + WSL2)
 
@@ -126,14 +162,16 @@ Work inside the WSL file system (e.g. `~/knapsack-cuda`), not under `/mnt/c`, fo
 
 ## Running the benchmarks
 
-First, on a new machine or after pulling new kernels, run the GPU smoke check (about five minutes):
+First, on a new machine or after pulling new kernels, run the GPU smoke check (about ten minutes):
 
 ```bash
 bash scripts/gpu_smoke.sh
 ```
 
-It builds the CUDA extension, runs every GPU test and the quick suite on the GPU (results in the
-ignored `results/_smoke/`) and ends with a summary. If it reports a failure, paste the whole output
+It builds the CUDA extension, runs every GPU test, checks every `cuda_v2` kernel with
+`compute-sanitizer` (memcheck, racecheck and synccheck, if the tool is installed with the CUDA
+Toolkit), runs the quick suite on the GPU (results in the ignored `results/_smoke/`) and ends
+with a summary. If it reports a failure, paste the whole output
 back before starting the long run. Things only this check can verify: the extension builds with
 your toolkit, the kernels launch (including 1024-thread blocks, threads handling several columns
 and a multi-second FP64 launch), their results match the reference on the device, CUDA timing and
@@ -147,7 +185,7 @@ bash scripts/run_benchmarks.sh
 
 This syncs the environment (`TORCH_EXTRA`, default `cu126`), prints `nvidia-smi`, runs the
 whole test suite as a correctness gate (including the CUDA tests) and then runs all suites
-(`a`, `b`, `cpu_scaling`). The baselines and our CUDA kernels run in two separate processes, so a
+(`a`, `b`, `cpu_scaling`, `ablation`). The baselines and our CUDA kernels run in two separate processes, so a
 crash in our kernels cannot affect the baseline rows (`--single-process` turns this off). If a
 kernel fault breaks the CUDA context, the failing configuration is recorded as `error` and the CUDA
 process is restarted with `--resume`, so the remaining configurations still run. The restarted
@@ -189,6 +227,7 @@ results directory without re-running the baselines.
 | `a` | Training regime (main story) | Knapsack and top-k, regularizers Shannon, Gini and Tsallis, B in {1, 32, 256, 1024, 4096}, n in {10, 25, 50, 100, 250, 500, 1000}. C = floor(2.75 n) for knapsack and k = 10% of n (rounded half up) for top-k. The official `numba_ref` runs on B <= 256 and n <= 250 only. |
 | `b` | Scalability in the capacity | Knapsack with all regularizers, B in {1, 8}, n in {100, 1000}, C from 1e3 to 1e6. Weights are uniform on {1, ..., 4C/n}. |
 | `cpu_scaling` | CPU strong/weak scaling | `numba_opt` (and `numba_ref`) `step` with 1, 2, 4, 8, 12, 16 and 20 threads (capped at the machine). Strong scaling uses B = 256, n = 100 and B = 1, n = 1000, C = 1e5. Weak scaling uses B = 32 x threads. |
+| `ablation` | Contribution of each CUDA optimisation | All levels from `cuda_v1` to `cuda_v2`, FP32 and FP64, Shannon only, ops `value`, `layer`, `vjp` and `step`, on knapsack (B, n) = (256, 100), (1024, 250), (32, 1000), top-k (4096, 100), (256, 1000), and knapsack B = 8, n = 100, C = 30000 (rows too wide for shared memory). Runs only on a GPU. |
 | `quick` | Smoke test | B in {1, 32}, n in {10, 50}, Shannon only. |
 
 Operations timed per configuration: `value` (Algorithm 1), `layer` (Algorithm 2), `sample`
@@ -203,7 +242,7 @@ hidden-layer forward and backward pass). gamma = 5 throughout (the paper's value
 * Configurations run from small to large, with all implementations of one problem back to back, so
   slow drift (thermals, background load) affects every implementation alike.
 * Before a configuration is measured, each backend gets an untimed per-shape preparation (for
-  `numba_opt`, choosing its parallel strategy). One untimed warmup call per configuration then
+  `numba_opt`, choosing its parallel strategy, for `cuda_v2`, tuning its launch configuration). One untimed warmup call per configuration then
   absorbs Numba JIT compilation and CUDA context start-up. Its overhead is reported separately as
   `compile_ms`.
 * Each configuration gets at least 5 timed calls and 0.5 s in total, and at most 100 calls. Once a call exceeds 10 s, 3 calls are taken.
@@ -227,7 +266,8 @@ threads and threading layer) and a
 `runs` list with the git commit and options of every run that wrote to the directory. No hostname
 is stored.
 
-`suite_a.csv`, `suite_b.csv`, `cpu_scaling.csv` (and `quick.csv`) hold one row per measured case:
+`suite_a.csv`, `suite_b.csv`, `cpu_scaling.csv`, `ablation.csv` (and `quick.csv`) hold one row per
+measured case:
 
 | Column | Meaning |
 |---|---|
@@ -239,7 +279,7 @@ is stored.
 | `est_table_bytes` | estimated peak memory of the op (backend-specific model, checked against measurements in `tests/test_memory_model.py`) |
 | `peak_mem_bytes` | measured peak CUDA memory (GPU backends only) |
 | `max_abs_err_value, max_abs_err_y, max_abs_err_vjp` | error against the FP64 reference |
-| `backend_config` | backend-specific configuration used, e.g. the `numba_opt` parallel strategy |
+| `backend_config` | backend-specific configuration used, e.g. the `numba_opt` parallel strategy or the `cuda_v2` launch (`block256 rows=shared`) |
 | `run_id` | which entry of `env.json`'s `runs` produced the row |
 
 ## Evaluation notebook
@@ -250,6 +290,8 @@ uv run jupyter lab notebooks/evaluation.ipynb
 
 The notebook reads every `results/*/` directory and draws the figures with English labels in
 Times New Roman. It also saves each figure as PDF and PNG under `notebooks/figures/<device-tag>/`.
+The ablation section shows, for each shape of the `ablation` suite, the speedup of every
+`cuda_v2` level over `cuda_v1` and its measured peak GPU memory relative to `cuda_v1`.
 Set `KNAPSACK_RESULTS_DIR` to read results from elsewhere. To execute it headless:
 
 ```bash

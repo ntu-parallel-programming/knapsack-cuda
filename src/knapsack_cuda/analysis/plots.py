@@ -23,13 +23,15 @@ from matplotlib import colors as mcolors
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
-from knapsack_cuda.analysis.load import headline_baseline, ok_rows, speedup
+from knapsack_cuda.analysis.load import ablation_ratios, headline_baseline, ok_rows, speedup
 from knapsack_cuda.backends import BACKEND_NAMES, CUDA_BACKENDS
 
 # Categorical slots of the validated reference palette (light surface).
 PALETTE = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
-# Our CUDA kernels: one blue ramp, later optimisation steps darker.
-CUDA_RAMP = ["#519ced", "#2370cd", "#0f4a96"]
+# Our CUDA kernels: one ordinal blue ramp in ladder order, later optimisation
+# steps darker (steps 250/350/450/550 of the reference blue, validated as an
+# ordinal ramp, and its two ends together with the baselines as categorical).
+CUDA_RAMP = ["#84b9f3", "#519ced", "#257de0", "#1b64be"]
 # Baselines: fixed categorical hues.
 BASELINE_COLORS = {"numba_opt": "#f47230", "torch_naive": "#00b894", "numba_ref": "#f2a600"}
 # Remaining categorical slots for anything else (hashed, so independent of drawing order).
@@ -103,7 +105,7 @@ def _backend_slot(backend: str) -> int:
 def backend_color(backend: str) -> str:
     """Fixed colour per backend, independent of drawing order."""
     if backend in CUDA_BACKENDS:
-        return CUDA_RAMP[CUDA_BACKENDS.index(backend) % len(CUDA_RAMP)]
+        return CUDA_RAMP[min(CUDA_BACKENDS.index(backend), len(CUDA_RAMP) - 1)]
     if backend in BASELINE_COLORS:
         return BASELINE_COLORS[backend]
     return OTHER_COLORS[zlib.crc32(backend.encode()) % len(OTHER_COLORS)]
@@ -560,6 +562,77 @@ def fig_cpu_scaling(df, tag, env=None, *, suite="cpu_scaling", op="step"):
     ax_w.set_title(f"Weak scaling ({OP_NAMES[op]})")
     fig.tight_layout()
     return fig
+
+
+# ----------------------------------------------------------------------------
+# Ablation of the CUDA optimisation ladder
+# ----------------------------------------------------------------------------
+
+# What each level adds on top of the previous one (legend text).
+LEVEL_NAMES = {
+    "cuda_v2_rows": "cuda_v2_rows (rows in shared memory)",
+    "cuda_v2_fused": "cuda_v2_fused (fused reductions, fewer tables)",
+    "cuda_v2": "cuda_v2 (warp groups, tuned launch)",
+}
+
+
+def _shape_tick(label: str) -> str:
+    """``Knapsack B=256 n=100 C=275`` -> two lines for the x axis."""
+    kind, rest = label.split(" ", 1)
+    return f"{kind}\n{rest}"
+
+
+def _ablation_bars(table, *, title, ylabel, reference_label, label_last):
+    """Grouped bars: one group per shape, one bar per ladder level, a reference line at 1."""
+    levels = list(table.columns)
+    x = np.arange(len(table))
+    width = 0.8 / max(1, len(levels))
+    fig, ax = plt.subplots(figsize=(max(4.2, 1.05 * len(table) + 1.6), 3.0))
+    for k, level in enumerate(levels):
+        offsets = x + (k - (len(levels) - 1) / 2) * width
+        for xi, value in zip(offsets, table[level]):
+            if not np.isfinite(value):
+                ax.text(xi, 0.02, "n/a", ha="center", va="bottom", fontsize=6, color=MUTED, rotation=90)
+                continue
+            ax.bar(xi, value, width=width * 0.92, color=backend_color(level), edgecolor="white", linewidth=0.0)
+            if label_last and k == len(levels) - 1:
+                ax.text(xi, value, f"{_fmt_speedup(value)}×", ha="center", va="bottom", fontsize=7, color=TEXT)
+    ax.axhline(1.0, color=MUTED, linewidth=1.0, linestyle=(0, (4, 3)))
+    ax.text(len(table) - 0.5, 1.0, f" {reference_label}", ha="left", va="center", fontsize=7, color=MUTED)
+    ax.set_xticks(x, [_shape_tick(i) for i in table.index])
+    ax.set_xlim(-0.5, len(table) - 0.5)
+    ax.set_ylim(0, max(1.2, float(np.nanmax(table.to_numpy(dtype=float))) * 1.18))
+    ax.set_ylabel(ylabel)
+    ax.set_title(title)
+    ax.grid(axis="x", visible=False)
+    handles = [Patch(facecolor=backend_color(level), label=LEVEL_NAMES.get(level, level)) for level in levels]
+    ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.0, -0.28), ncols=1)
+    fig.tight_layout()
+    return fig
+
+
+def fig_ablation(df, tag, env=None, *, suite="ablation", op="step", dtype="float32"):
+    """Speedup of each optimisation level over cuda_v1, per representative shape."""
+    table = ablation_ratios(df, tag, suite=suite, op=op, dtype=dtype, column="median_ms", level_over_base=False)
+    if table.empty or table.isna().all().all():
+        return None
+    precision = "FP32" if dtype == "float32" else "FP64"
+    return _ablation_bars(
+        table, title=f"Speedup of each optimisation over cuda_v1 ({OP_NAMES[op]}, {precision})",
+        ylabel="Speedup over cuda_v1", reference_label="cuda_v1", label_last=True,
+    )  # fmt: skip
+
+
+def fig_ablation_memory(df, tag, env=None, *, suite="ablation", op="step", dtype="float32"):
+    """Measured peak GPU memory of each optimisation level relative to cuda_v1."""
+    table = ablation_ratios(df, tag, suite=suite, op=op, dtype=dtype, column="peak_mem_bytes", level_over_base=True)
+    if table.empty or table.isna().all().all():
+        return None
+    precision = "FP32" if dtype == "float32" else "FP64"
+    return _ablation_bars(
+        table, title=f"Peak GPU memory relative to cuda_v1 ({OP_NAMES[op]}, {precision})",
+        ylabel="Peak memory relative to cuda_v1", reference_label="cuda_v1", label_last=False,
+    )  # fmt: skip
 
 
 # ----------------------------------------------------------------------------

@@ -12,12 +12,15 @@ from knapsack_cuda.backends.base import (
     Inputs,
 )
 
-BACKEND_NAMES = ("numba_ref", "numba_opt", "torch_naive", "cuda_v1")
-# Backends that run on the GPU when one is available.
-GPU_BACKENDS = ("torch_naive", "cuda_v1")
-# The reference implementations, and our own CUDA kernels (one per optimisation step).
+# Our CUDA kernels in ablation-ladder order: each level adds one optimisation.
+CUDA_BACKENDS = ("cuda_v1", "cuda_v2_rows", "cuda_v2_fused", "cuda_v2")
+# The CUDA kernels of the main suites (the intermediate levels run in the ablation suite only).
+MAIN_CUDA_BACKENDS = ("cuda_v1", "cuda_v2")
+# The reference implementations.
 BASELINE_BACKENDS = ("numba_ref", "numba_opt", "torch_naive")
-CUDA_BACKENDS = ("cuda_v1",)
+BACKEND_NAMES = (*BASELINE_BACKENDS, *CUDA_BACKENDS)
+# Backends that run on the GPU when one is available.
+GPU_BACKENDS = ("torch_naive", *CUDA_BACKENDS)
 
 
 def get_backend(
@@ -49,6 +52,27 @@ def get_backend(
         from knapsack_cuda.backends.cuda_v1 import EmulatedCudaV1Backend
 
         return EmulatedCudaV1Backend(device=device, dtype=dtype, threads=threads, **options)
+    if name in ("cuda_v2_rows", "cuda_v2_fused", "cuda_v2"):
+        from knapsack_cuda.backends import cuda_v2
+
+        cls = {"cuda_v2_rows": cuda_v2.CudaV2RowsBackend, "cuda_v2_fused": cuda_v2.CudaV2FusedBackend,
+               "cuda_v2": cuda_v2.CudaV2Backend}[name]  # fmt: skip
+        return cls(device=device, dtype=dtype, threads=threads, **options)
+    if name == "cuda_v2_emu":
+        # Test-only: the cuda_v2 kernel bodies emulated on the CPU (tuned over small groups).
+        from knapsack_cuda.backends.cuda_v2 import EmulatedCudaV2Backend
+
+        return EmulatedCudaV2Backend(device=device, dtype=dtype, threads=threads, **options)
+    if name == "cuda_v2_rows_emu":
+        # Test-only: the cuda_v2_rows kernel bodies emulated on the CPU.
+        from knapsack_cuda.backends.cuda_v2 import EmulatedCudaV2RowsBackend
+
+        return EmulatedCudaV2RowsBackend(device=device, dtype=dtype, threads=threads, **options)
+    if name == "cuda_v2_fused_emu":
+        # Test-only: the cuda_v2_fused kernel bodies emulated on the CPU.
+        from knapsack_cuda.backends.cuda_v2 import EmulatedCudaV2FusedBackend
+
+        return EmulatedCudaV2FusedBackend(device=device, dtype=dtype, threads=threads, **options)
     if name == "torch_naive":
         from knapsack_cuda.backends.torch_naive import TorchNaiveBackend
 
@@ -61,6 +85,7 @@ __all__ = [
     "BASELINE_BACKENDS",
     "CUDA_BACKENDS",
     "GPU_BACKENDS",
+    "MAIN_CUDA_BACKENDS",
     "DTYPES",
     "OPS",
     "REGULARIZERS",

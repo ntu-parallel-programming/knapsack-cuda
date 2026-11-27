@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from knapsack_cuda.backends import CUDA_BACKENDS
+from knapsack_cuda.backends import CUDA_BACKENDS, MAIN_CUDA_BACKENDS
 from knapsack_cuda.problems import case_seed, knapsack_capacity, topk_k
 
-SUITES = ("quick", "a", "b", "cpu_scaling")
-SUITE_FILES = {"quick": "quick.csv", "a": "suite_a.csv", "b": "suite_b.csv", "cpu_scaling": "cpu_scaling.csv"}
+SUITES = ("quick", "a", "b", "cpu_scaling", "ablation")
+SUITE_FILES = {
+    "quick": "quick.csv", "a": "suite_a.csv", "b": "suite_b.csv", "cpu_scaling": "cpu_scaling.csv",
+    "ablation": "ablation.csv",
+}  # fmt: skip
 
 REGULARIZERS = ("shannon", "gini", "tsallis")
 CONSTRAINTS = ("knapsack", "topk")
@@ -25,6 +28,18 @@ SUITE_B_ITEMS = (100, 1000)
 SUITE_B_CAPACITIES = (1_000, 3_000, 10_000, 30_000, 100_000, 300_000, 1_000_000)
 
 SCALING_THREADS = (1, 2, 4, 8, 12, 16, 20)
+
+# Ablation of the CUDA optimisation ladder: representative training shapes, one
+# large-capacity shape whose rows do not fit in shared memory (global-row path).
+ABLATION_SHAPES = [
+    ("knapsack", 256, 100, 275),
+    ("knapsack", 1024, 250, 687),
+    ("knapsack", 32, 1000, 2750),
+    ("topk", 4096, 100, 10),
+    ("topk", 256, 1000, 100),
+    ("knapsack", 8, 100, 30_000),
+]
+ABLATION_OPS = [("value", 0), ("layer", 0), ("vjp", 0), ("step", 0)]
 
 
 @dataclass(frozen=True)
@@ -152,11 +167,11 @@ def _dedupe(cases: list[Case]) -> list[Case]:
     return out
 
 
-def _cuda_variants(gpu_device: str) -> list[Variant]:
+def _cuda_variants(gpu_device: str, backends=MAIN_CUDA_BACKENDS) -> list[Variant]:
     """Our CUDA kernels, only when the benchmark targets a GPU."""
     if gpu_device != "cuda":
         return []
-    return [Variant(b, "cuda", dt, None) for b in CUDA_BACKENDS for dt in ("float32", "float64")]
+    return [Variant(b, "cuda", dt, None) for b in backends for dt in ("float32", "float64")]
 
 
 def _main_variants(gpu_device: str, max_threads: int) -> list[Variant]:
@@ -207,6 +222,9 @@ def build_suite(name: str, *, gpu_device: str, max_threads: int) -> list[Case]:
             cases += _cases("cpu_scaling", opt, ("knapsack",), ("shannon",), weak, step)
             ref = [Variant("numba_ref", "cpu", "float64", t)]
             cases += _cases("cpu_scaling", ref, ("knapsack",), ("shannon",), strong, step)
+    elif name == "ablation":
+        variants = _cuda_variants(gpu_device, CUDA_BACKENDS)
+        cases = _cases("ablation", variants, CONSTRAINTS, ("shannon",), ABLATION_SHAPES, ABLATION_OPS)
     else:
         raise ValueError(f"unknown suite {name!r}; expected one of {SUITES}")
     return _sort(_dedupe(cases))

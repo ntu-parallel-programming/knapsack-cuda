@@ -31,7 +31,7 @@ def load_emulation():
 
         return cpp_extension.load(
             name="knapsack_cuda_emu",
-            sources=[str(CSRC / "dp_emulate.cpp")],
+            sources=[str(CSRC / "dp_emulate.cpp"), str(CSRC / "dp_emulate_v2.cpp")],
             extra_include_paths=[str(CSRC)],
             extra_cflags=["-O3", "-pthread"],
             extra_ldflags=["-pthread"],
@@ -53,7 +53,7 @@ def _build_cuda():
 
     if cpp_extension.CUDA_HOME is None:
         raise BackendUnavailable(
-            "cannot build cuda_v1: no CUDA Toolkit (nvcc) found. Install the CUDA Toolkit whose major "
+            "cannot build the CUDA kernels: no CUDA Toolkit (nvcc) found. Install the CUDA Toolkit whose major "
             f"version matches torch's CUDA {torch.version.cuda} and set CUDA_HOME if it is not on PATH"
         )
     cuda_flags = ["-O3", "-lineinfo"]
@@ -62,19 +62,19 @@ def _build_cuda():
         cuda_flags += ["-ccbin", host]  # nvcc host compiler (e.g. an older g++ for an older toolkit)
     try:
         return cpp_extension.load(
-            name="knapsack_cuda_v1",
-            sources=[str(CSRC / "dp_cuda.cu"), str(CSRC / "dp_binding.cpp")],
+            name="knapsack_cuda_kernels",
+            sources=[str(CSRC / "dp_cuda.cu"), str(CSRC / "dp_cuda_v2.cu"), str(CSRC / "dp_binding.cpp")],
             extra_include_paths=[str(CSRC)],
             extra_cuda_cflags=cuda_flags,
             extra_cflags=["-O3"],
             verbose=False,
         )
     except Exception as exc:  # noqa: BLE001 - surfaced as BackendUnavailable
-        raise _failure("cuda_v1 CUDA extension", exc) from exc
+        raise _failure("CUDA kernel extension", exc) from exc
 
 
 def load_cuda():
-    """The cuda_v1 CUDA extension, built for the current GPU on first use.
+    """The CUDA kernel extension (v1 and v2), built for the current GPU on first use.
 
     Set ``TORCH_CUDA_ARCH_LIST`` (e.g. ``"8.9"``) to force the architecture and
     ``CUDAHOSTCXX`` to choose nvcc's host compiler. The outcome, success or

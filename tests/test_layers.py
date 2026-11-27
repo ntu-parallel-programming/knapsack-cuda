@@ -12,6 +12,8 @@ from knapsack_cuda.layers import DifferentiableKnapsack, knapsack_layer
 BACKENDS = {
     "torch_naive": lambda dtype: get_backend("torch_naive", dtype=dtype),
     "cuda_v1_emu": lambda dtype: get_backend("cuda_v1_emu", dtype=dtype, threads=4),
+    "cuda_v2_fused_emu": lambda dtype: get_backend("cuda_v2_fused_emu", dtype=dtype, threads=3),
+    "cuda_v2_emu": lambda dtype: get_backend("cuda_v2_emu", dtype=dtype),
 }
 
 
@@ -81,3 +83,29 @@ def test_knapsack_layer_gradcheck_on_cuda():
         return knapsack_layer(t, weights.cuda(), capacity, gamma=5.0, regularizer="tsallis")
 
     assert torch.autograd.gradcheck(fn, (theta,), eps=1e-6, atol=1e-5)
+
+
+@pytest.mark.cuda
+def test_default_backend_on_cuda_is_cuda_v2():
+    if not torch.cuda.is_available():
+        pytest.skip("no GPU")
+    from knapsack_cuda.layers import _default_backend
+
+    theta, weights, capacity = small_problem()
+    knapsack_layer(theta.cuda(), weights.cuda(), capacity)
+    assert _default_backend("cuda_v2", "cuda", "float64").name == "cuda_v2"
+    assert _default_backend.cache_info().currsize >= 1
+
+
+def test_default_cuda_backend_uses_the_fixed_launch_rule(monkeypatch):
+    """The layer must be reproducible and must not autotune inside a training step."""
+    from knapsack_cuda import layers
+
+    calls = []
+    monkeypatch.setattr(layers, "get_backend", lambda name, **kwargs: calls.append((name, kwargs)) or name)
+    layers._default_backend.cache_clear()
+    try:
+        assert layers._default_backend("cuda_v2", "cuda", "float32") == "cuda_v2"
+    finally:
+        layers._default_backend.cache_clear()
+    assert calls == [("cuda_v2", {"device": "cuda", "dtype": "float32", "launch": "heuristic"})]

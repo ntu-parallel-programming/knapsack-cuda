@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Five-minute GPU check to run on the RTX 4090 machine before the overnight
-# benchmark: builds our CUDA kernels, runs every GPU test and the quick suite
-# on the GPU, and prints a summary. If anything fails, paste the whole output
+# Short GPU check to run on the RTX 4090 machine before the overnight
+# benchmark: builds our CUDA kernels, runs every GPU test, checks the cuda_v2
+# kernels with compute-sanitizer (if installed), runs the quick suite on the
+# GPU, and prints a summary. If anything fails, paste the whole output
 # back so it can be fixed before the long run.
 #
 #   bash scripts/gpu_smoke.sh
@@ -25,6 +26,22 @@ command -v nvcc >/dev/null 2>&1 && nvcc --version | tail -1
 
 echo "==> GPU tests (build of the CUDA extension, every backend on the GPU)"
 uv run pytest -m "cuda or nvcc" -q -rfEs || status=1
+
+echo "==> compute-sanitizer on the cuda_v2 kernels (memcheck, racecheck, synccheck)"
+sanitizer="$(command -v compute-sanitizer || true)"
+if [ -z "${sanitizer}" ] && [ -x "${CUDA_HOME:-/usr/local/cuda}/bin/compute-sanitizer" ]; then
+    sanitizer="${CUDA_HOME:-/usr/local/cuda}/bin/compute-sanitizer"
+fi
+if [ -n "${sanitizer}" ]; then
+    # Without PyTorch's caching allocator every tensor is its own cudaMalloc block,
+    # so memcheck also sees a stray access just past the end of a tensor.
+    for tool in memcheck racecheck synccheck; do
+        echo "  -> ${tool}"
+        PYTORCH_NO_CUDA_MEMORY_CACHING=1 uv run "${sanitizer}" --tool "${tool}" --error-exitcode 1 python scripts/check_kernels_sanitizer.py || status=1
+    done
+else
+    echo "  skipped: compute-sanitizer not found (it ships with the CUDA Toolkit)"
+fi
 
 echo "==> quick suite on the GPU (results/_smoke, not committed)"
 uv run python scripts/run_benchmarks.py --suite quick --device cuda --tag _smoke || status=1

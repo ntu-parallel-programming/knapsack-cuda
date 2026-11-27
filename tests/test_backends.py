@@ -29,10 +29,24 @@ VARIANTS = [
     ("torch_naive", "cuda", "float32", None),
     ("cuda_v1", "cuda", "float64", None),
     ("cuda_v1", "cuda", "float32", None),
+    ("cuda_v2_rows", "cuda", "float64", None),
+    ("cuda_v2_rows", "cuda", "float32", None),
+    ("cuda_v2_fused", "cuda", "float64", None),
+    ("cuda_v2_fused", "cuda", "float32", None),
+    ("cuda_v2", "cuda", "float64", None),
+    ("cuda_v2", "cuda", "float32", None),
     ("cuda_v1_emu", "cpu", "float64", 1),
     ("cuda_v1_emu", "cpu", "float64", 4),
     ("cuda_v1_emu", "cpu", "float32", 1),
     ("cuda_v1_emu", "cpu", "float32", 4),
+    ("cuda_v2_rows_emu", "cpu", "float64", 1),
+    ("cuda_v2_rows_emu", "cpu", "float64", 4),
+    ("cuda_v2_rows_emu", "cpu", "float32", 4),
+    ("cuda_v2_fused_emu", "cpu", "float64", 1),
+    ("cuda_v2_fused_emu", "cpu", "float64", 4),
+    ("cuda_v2_fused_emu", "cpu", "float32", 4),
+    ("cuda_v2_emu", "cpu", "float64", None),
+    ("cuda_v2_emu", "cpu", "float32", 4),
 ]
 
 
@@ -386,3 +400,26 @@ def test_cuda_v1_long_fp64_launch():
     want = ref.value(ref.prepare(p), "shannon", GAMMA).v_final
     got = backend.to_numpy(backend.value(backend.prepare(p), "shannon", GAMMA).v_final)
     np.testing.assert_allclose(got, want, rtol=1e-9)
+
+
+def test_rows_backend_resident_tables():
+    b = get_backend("cuda_v2_rows_emu", dtype="float64", threads=2)
+    assert [b.resident_tables(op) for op in ("value", "layer", "vjp", "step")] == pytest.approx([1.2, 2.2, 4.2, 4.2])
+
+
+def test_fused_backend_resident_tables():
+    b = get_backend("cuda_v2_fused_emu", dtype="float64", threads=2)
+    assert [b.resident_tables(op) for op in ("value", "layer", "vjp", "step")] == pytest.approx([1.2, 1.2, 2.2, 2.2])
+
+
+def test_fused_layer_keeps_no_E():
+    b = get_backend("cuda_v2_fused_emu", threads=2)
+    state = b.layer(b.value(b.prepare(make_knapsack(2, 6, seed=0)), "shannon", 5.0))
+    assert state.E is None and state.V is None
+
+
+def test_rows_level_rejects_state_without_E():
+    fused, rows = get_backend("cuda_v2_fused_emu", threads=2), get_backend("cuda_v2_rows_emu", threads=2)
+    state = fused.layer(fused.value(fused.prepare(make_knapsack(1, 4, seed=0)), "shannon", 5.0))
+    with pytest.raises(ValueError, match="no E table"):
+        rows.vjp(state, rows.to_device(np.ones((1, 4))))

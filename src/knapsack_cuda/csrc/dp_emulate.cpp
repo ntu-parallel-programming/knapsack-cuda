@@ -1,100 +1,24 @@
 // CPU emulation of the CUDA kernels: runs the very same kernel bodies
-// (dp_bodies.h) with `threads` OS threads per block and a block barrier, so
-// indexing, -inf handling, reductions and barrier placement are exercised
-// without a GPU. Blocks of one launch run concurrently in waves.
+// (dp_bodies.h, dp_bodies_v2.h) with OS threads and barriers, so indexing,
+// -inf handling, reductions and barrier placement are exercised without a
+// GPU. The scheduling machinery lives in dp_emulate_sched.h, the v2 entry
+// points in dp_emulate_v2.cpp.
 #include <torch/extension.h>
 
-#include <chrono>
-#include <condition_variable>
-#include <exception>
-#include <functional>
-#include <mutex>
-#include <stdexcept>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "dp_bodies.h"
+#include "dp_emulate_sched.h"
+
+namespace kc_emu {
+void register_v2(pybind11::module& m);
+}  // namespace kc_emu
 
 namespace {
 
-constexpr int kMaxConcurrentThreads = 256;
-constexpr double kDefaultTimeout = 30.0;
-
-class Barrier {
- public:
-  Barrier(int count, double timeout_s) : count_(count), timeout_(timeout_s) {}
-
-  void wait() {
-    std::unique_lock<std::mutex> lock(mutex_);
-    if (broken_) throw std::runtime_error(message());
-    const uint64_t generation = generation_;
-    if (++arrived_ == count_) {
-      arrived_ = 0;
-      ++generation_;
-      cv_.notify_all();
-      return;
-    }
-    const bool released = cv_.wait_for(lock, std::chrono::duration<double>(timeout_),
-                                       [&] { return generation_ != generation || broken_; });
-    if (!released || broken_) {
-      broken_ = true;
-      cv_.notify_all();
-      throw std::runtime_error(message());
-    }
-  }
-
- private:
-  static std::string message() {
-    return "barrier timeout: divergent sync? (not every thread of the block reached ctx.sync())";
-  }
-  std::mutex mutex_;
-  std::condition_variable cv_;
-  int count_;
-  int arrived_ = 0;
-  uint64_t generation_ = 0;
-  bool broken_ = false;
-  double timeout_;
-};
-
-struct EmuCtx {
-  int64_t block;
-  int tid;
-  int nthreads;
-  Barrier* barrier;
-  void sync() const { barrier->wait(); }
-};
-
-// Runs body(ctx) for every (block, thread) of a grid.
-void launch(int64_t grid, int threads, const std::function<void(const EmuCtx&)>& body,
-            double timeout_s = kDefaultTimeout) {
-  TORCH_CHECK(threads >= 1, "threads per block must be >= 1");
-  const int64_t per_wave = std::max<int64_t>(1, kMaxConcurrentThreads / threads);
-  for (int64_t first = 0; first < grid; first += per_wave) {
-    const int64_t last = std::min(grid, first + per_wave);
-    std::vector<std::unique_ptr<Barrier>> barriers;
-    std::vector<std::thread> workers;
-    std::vector<std::exception_ptr> errors(static_cast<size_t>((last - first) * threads));
-    for (int64_t b = first; b < last; ++b) {
-      barriers.emplace_back(std::make_unique<Barrier>(threads, timeout_s));
-      Barrier* barrier = barriers.back().get();
-      for (int t = 0; t < threads; ++t) {
-        const size_t slot = static_cast<size_t>((b - first) * threads + t);
-        workers.emplace_back([&, b, t, barrier, slot] {
-          try {
-            body(EmuCtx{b, t, threads, barrier});
-          } catch (...) {
-            errors[slot] = std::current_exception();
-          }
-        });
-      }
-    }
-    for (auto& w : workers) w.join();
-    for (auto& e : errors) {
-      if (e) std::rethrow_exception(e);
-    }
-  }
-}
+using kc_emu::EmuCtx;
+using kc_emu::launch;
 
 int resolve_threads(int64_t threads_per_block) { return threads_per_block > 0 ? static_cast<int>(threads_per_block) : 1; }
 
@@ -217,4 +141,5 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("vjp", &vjp, "Algorithm 4 (emulated)");
   m.def("_table_offset", &table_offset);
   m.def("_divergent_sync", &divergent_sync);
+  kc_emu::register_v2(m);
 }
