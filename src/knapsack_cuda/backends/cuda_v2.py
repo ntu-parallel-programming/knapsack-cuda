@@ -261,6 +261,16 @@ class _TunedLevel(_FusedLevel):
         if self._mode == "auto" and self._key("value", inputs, regularizer) not in self._tuner.decisions:
             self._tune(inputs, regularizer, gamma)
 
+    def pin_launches(self, inputs: Inputs, regularizer: str, launches: dict[str, str]) -> None:
+        """Use these launches (family -> label such as "block256", e.g. a benchmark's ``backend_config``)
+        for this shape instead of tuning (``launch="auto"`` only)."""
+        from knapsack_cuda.backends._tuning import LaunchConfig
+
+        for family, label in launches.items():
+            cfg = LaunchConfig.parse(label)
+            self._check_launch(cfg)
+            self._tuner.decisions[self._key(family, inputs, regularizer)] = cfg
+
     # -- probe runs (cuda_v3 dispatches grid configurations to its own kernels) --
     def _run_value(self, cfg, probe):
         return self._ext.value_v2(probe.theta, probe.weights, probe.capacity, probe.gamma, probe.cc, probe.rc,

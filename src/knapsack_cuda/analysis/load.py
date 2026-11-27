@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import pandas as pd
@@ -118,3 +119,75 @@ def ablation_table(
 ) -> pd.DataFrame:
     """Speedup of every cuda_v2 ladder level over cuda_v1, per ablation shape."""
     return ablation_ratios(df, tag, suite=suite, op=op, dtype=dtype, column="median_ms", level_over_base=False)
+
+
+# -- Nsight Compute profiles (results/<tag>/profile.csv) ------------------------------------------
+PROFILE_KEY = ["backend", "dtype", "constraint", "batch", "n", "capacity"]
+PROFILE_PERCENTS = {
+    "dram_pct": "dram__throughput.avg.pct_of_peak_sustained_elapsed",
+    "sm_pct": "sm__throughput.avg.pct_of_peak_sustained_elapsed",
+    "occupancy_pct": "sm__warps_active.avg.pct_of_peak_sustained_active",
+    "l2_hit_pct": "lts__t_sector_hit_rate.pct",
+}
+PROFILE_WEIGHTS = {"l2_hit_pct": "lts__t_sectors.sum"}  # weights other than kernel time
+PROFILE_INPUTS = [
+    "gpu__time_duration.sum", "dram__bytes_read.sum", "dram__bytes_write.sum",
+    *PROFILE_PERCENTS.values(), *PROFILE_WEIGHTS.values(),
+]  # fmt: skip
+
+
+def load_profile(root: Path | str = "results") -> pd.DataFrame:
+    """Every ``root/*/profile.csv`` (one row per kernel launch) with a ``device_tag`` column."""
+    from knapsack_cuda.bench.profiling import PROFILE_COLUMNS, PROFILE_METRICS
+
+    frames = []
+    for path in sorted(Path(root).glob("*/profile.csv")):
+        if path.stat().st_size > 0:
+            frame = pd.read_csv(path, dtype={"error": "string", "backend_config": "string", "kernel": "string"})
+            frame.insert(0, "device_tag", path.parent.name)
+            frames.append(frame)
+    if not frames:
+        return pd.DataFrame(columns=["device_tag", *PROFILE_COLUMNS])
+    df = pd.concat(frames, ignore_index=True)
+    for column in ["batch", "n", "capacity"]:
+        df[column] = pd.to_numeric(df[column], errors="coerce").astype("int64")
+    for column in PROFILE_METRICS:
+        df[column] = pd.to_numeric(df[column], errors="coerce")
+    return df
+
+
+def _weighted_mean(values: pd.Series, weights: pd.Series) -> float:
+    """Mean of ``values`` weighted by ``weights`` over the rows where both are known."""
+    known = values.notna() & weights.notna()
+    total = float(weights[known].sum())
+    return float((values[known] * weights[known]).sum() / total) if total > 0 else math.nan
+
+
+def profile_summary(df: pd.DataFrame) -> pd.DataFrame:
+    """One row per profiled configuration: total kernel time and DRAM traffic of one ``step``,
+    achieved DRAM bandwidth (bytes per ns, i.e. GB/s), and the percentage metrics averaged over the
+    kernels (weighted by kernel time, the L2 hit rate by L2 sectors when they were collected)."""
+    ok = df[df["status"] == "ok"]
+    keys = (["device_tag"] if "device_tag" in ok.columns else []) + PROFILE_KEY
+    columns = [*keys, "kernels", "time_ms", "dram_bytes", "dram_gbps", *PROFILE_PERCENTS]
+    if ok.empty:
+        return pd.DataFrame(columns=columns)
+    records = []
+    for key, group in ok.groupby(keys, sort=False):
+        group = group.reindex(columns=list(dict.fromkeys([*group.columns, *PROFILE_INPUTS])))
+        time_ns = group["gpu__time_duration.sum"]
+        traffic = group["dram__bytes_read.sum"].add(group["dram__bytes_write.sum"], fill_value=0)
+        dram = float(traffic.sum(min_count=1))
+        total_ns = float(time_ns.sum(min_count=1))
+        record = dict(zip(keys, key))
+        record.update(
+            kernels=len(group), time_ms=total_ns / 1e6, dram_bytes=dram,
+            dram_gbps=dram / total_ns if total_ns > 0 else math.nan,
+        )  # fmt: skip
+        for name, metric in PROFILE_PERCENTS.items():
+            weights = group[PROFILE_WEIGHTS.get(name, "gpu__time_duration.sum")]
+            if weights.isna().all():
+                weights = time_ns
+            record[name] = _weighted_mean(group[metric], weights)
+        records.append(record)
+    return pd.DataFrame(records, columns=columns)
