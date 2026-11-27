@@ -1,0 +1,122 @@
+"""The paper's figures, numbers and tables (knapsack_cuda.analysis.paper) on synthetic results."""
+
+from __future__ import annotations
+
+import re
+
+import matplotlib
+
+matplotlib.use("Agg")
+
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
+from paper_data import PROFILE_ENV, synthetic_profile, synthetic_results  # noqa: E402
+
+from knapsack_cuda.analysis import paper  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def data():
+    df, envs = synthetic_results()
+    return df, envs, synthetic_profile()
+
+
+def test_formatting():
+    assert paper.fmt_x(0.534) == "0.53"
+    assert paper.fmt_x(6.27) == "6.3"
+    assert paper.fmt_x(136.9) == "137"
+    assert paper.fmt_x(float("nan")) == "n/a"
+    assert paper.fmt_ms(0.24883) == "0.249"
+    assert paper.fmt_ms(34.12) == "34.1"
+    assert paper.fmt_ms(2015.7) == "2\\,016"
+    assert paper.fmt_sci(4.674e-14) == "$4.7\\times10^{-14}$"
+    assert paper.fmt_sci(0.05877) == "$5.9\\times10^{-2}$"
+    assert paper.fmt_sci(9.99e-3) == "$10^{-2}$"
+    assert paper.fmt_sci(0.0) == "0"
+    assert paper.fmt_int(14940) == "14\\,940"
+
+
+def test_cpu_best_takes_the_faster_thread_count_per_precision(data):
+    df, _, _ = data
+    best = paper.cpu_best(df, "rtx4090")
+    one = best[(best["suite"] == "a") & (best["batch"] == 1)]
+    many = best[(best["suite"] == "a") & (best["batch"] == 256)]
+    assert set(one["cpu_threads"]) == {1} and set(many["cpu_threads"]) == {20}
+    assert set(best["dtype"]) == {"float32", "float64"}
+
+
+def test_gpu_speedups_compare_the_same_precision(data):
+    df, _, _ = data
+    sp = paper.gpu_speedups(df, "rtx4090", ["cuda_v3"])
+    row = sp[(sp["suite"] == "a") & (sp["batch"] == 256) & (sp["n"] == 100) & (sp["constraint"] == "knapsack")
+             & (sp["regularizer"] == "shannon") & (sp["dtype"] == "float32")].iloc[0]  # fmt: skip
+    # GPU time = cpu20(FP32) / 8 + 0.05, and the best CPU run is cpu20(FP32).
+    assert row["speedup"] == pytest.approx(row["cpu_ms"] / (row["cpu_ms"] / 8 + 0.05))
+
+
+def test_numbers_cover_the_paper_and_are_latex_safe(data):
+    df, envs, profile = data
+    tie = {"gini": {"max_vjp_change": 0.43, "share_changed": 0.39, "max_y_change": 9e-13}}
+    nums = paper.paper_numbers(df, envs["rtx4090"], profile, PROFILE_ENV, "rtx4090", tie)
+    for key in ["a.knap.l4.fp32.median", "a.knap.l4.fp32.max", "a.knap.l4.fp32.slow", "b.knap.l4.fp64.median",
+                "a.topk.l4.fp64.median", "a.knap.l4pt.fp32.median", "ex.256.100.l4.fp32", "b.big.l4l3.fp32",
+                "abl.l4.fp32.max", "abl.l2.fp64.min", "prof.dram.l2.min", "prof.ratio.median", "cpu.large.toppenalty",
+                "cpu.weak.top", "acc.gini.fp64.vjp", "acc.official", "tie.gini.vjp", "env.gpu", "cases.total"]:  # fmt: skip
+        assert key in nums, key
+    assert nums["env.gpu"][0] == "RTX 4090"
+    assert nums["env.ncu"][0] == "2024.3.2"
+    assert nums["cases.total"][0] == paper.fmt_int(len(df))
+    for key, (value, why) in nums.items():
+        assert ";" not in value and "--" not in value, key
+        assert re.fullmatch(r"[a-z0-9.\-]+", key), key
+        assert why
+    # cuda_v3 at B = 1 is 4x faster relative to the other GPU levels in the synthetic data.
+    assert float(nums["b.big.l4l3.fp32"][0]) > 1
+
+
+def test_tables_are_tabulars(data):
+    df, envs, profile = data
+    nums = paper.paper_numbers(df, envs["rtx4090"], profile, PROFILE_ENV, "rtx4090")
+    for text in (paper.table_platform(nums), paper.table_summary(nums), paper.table_ablation(df, "rtx4090"),
+                 paper.table_accuracy(nums)):  # fmt: skip
+        assert text.startswith("\\begin{tabular}") and text.rstrip().endswith("\\end{tabular}")
+        assert ";" not in text and "--" not in text
+        assert "nan" not in text
+    assert "nvcc 12.6 (V12.6.85)" in paper.table_platform(nums)
+
+
+def test_write_paper_artifacts_is_deterministic(data, tmp_path):
+    df, envs, profile = data
+    first = paper.write_paper_artifacts(df, envs, profile, PROFILE_ENV, "rtx4090", tmp_path / "one")
+    second = paper.write_paper_artifacts(df, envs, profile, PROFILE_ENV, "rtx4090", tmp_path / "two")
+    names = sorted(p.relative_to(tmp_path / "one").as_posix() for p in first)
+    assert names == [
+        "figures/ablation.pdf", "figures/capacity.pdf", "figures/cpu_scaling.pdf", "figures/profile.pdf",
+        "figures/speedup_heatmaps.pdf", "figures/step_vs_n.pdf", "generated/numbers.tex",
+        "generated/tab_ablation.tex", "generated/tab_accuracy.tex", "generated/tab_platform.tex",
+        "generated/tab_summary.tex",
+    ]  # fmt: skip
+    for a, b in zip(sorted(first), sorted(second)):
+        assert a.read_bytes() == b.read_bytes(), a.name
+
+
+def test_figures_are_print_size(data):
+    df, envs, profile = data
+    with matplotlib.pyplot.rc_context(paper.PAPER_RC):
+        figs = [paper.fig_step_vs_n(df, "rtx4090"), paper.fig_speedup_heatmaps(df, "rtx4090"),
+                paper.fig_capacity(df, "rtx4090", envs["rtx4090"]), paper.fig_ablation(df, "rtx4090"),
+                paper.fig_cpu_scaling(df, "rtx4090", envs["rtx4090"]), paper.fig_profile(df, profile, "rtx4090")]  # fmt: skip
+        for fig in figs:
+            width = fig.get_size_inches()[0]
+            assert width == pytest.approx(paper.PAGE) or width == pytest.approx(paper.COLUMN)
+            sizes = [t.get_fontsize() for t in fig.findobj(matplotlib.text.Text) if t.get_text().strip()]
+            assert min(sizes) >= 8
+            texts = [t.get_text() for t in fig.findobj(matplotlib.text.Text)]
+            assert not any(";" in t or "--" in t for t in texts)
+            matplotlib.pyplot.close(fig)
+
+
+def test_tie_sensitivity_small_problem(monkeypatch):
+    result = paper.tie_sensitivity("shannon", shape=("knapsack", 4, 6, 16))
+    assert set(result) == {"max_vjp_change", "share_changed", "max_y_change"}
+    assert result["max_vjp_change"] < 1e-6 and np.isfinite(result["max_y_change"])
