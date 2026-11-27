@@ -3,8 +3,8 @@
 \expandafter\def\csname pn@a.knap.l0.fp32.cases\endcsname{96}% a.knap cuda_v1 float32 cases
 \expandafter\def\csname pn@a.knap.l0.fp32.max\endcsname{53}% a.knap step cuda_v1 float32 over best numba_opt float32, max of 96 cases
 \expandafter\def\csname pn@a.knap.l0.fp32.median\endcsname{16}% a.knap step cuda_v1 float32 over best numba_opt float32, median of 96 cases
-\expandafter\def\csname pn@a.knap.l0.fp32.min\endcsname{0.27}% a.knap step cuda_v1 float32 over best numba_opt float32, min of 96 cases
-\expandafter\def\csname pn@a.knap.l0.fp32.slow\endcsname{14}% a.knap step cuda_v1 float32: % of cases slower than the best numba_opt run
+\expandafter\def\csname pn@a.knap.l0.fp32.min\endcsname{0.13}% a.knap step cuda_v1 float32 over best numba_opt float32, min of 96 cases
+\expandafter\def\csname pn@a.knap.l0.fp32.slow\endcsname{15}% a.knap step cuda_v1 float32: % of cases slower than the best numba_opt run
 \expandafter\def\csname pn@a.knap.l0.fp64.cases\endcsname{87}% a.knap cuda_v1 float64 cases
 \expandafter\def\csname pn@a.knap.l0.fp64.max\endcsname{34}% a.knap step cuda_v1 float64 over best numba_opt float64, max of 87 cases
 \expandafter\def\csname pn@a.knap.l0.fp64.median\endcsname{5.2}% a.knap step cuda_v1 float64 over best numba_opt float64, median of 87 cases
@@ -13,18 +13,38 @@
 \expandafter\def\csname pn@a.knap.l3.fp32.cases\endcsname{96}% a.knap cuda_v2 float32 cases
 \expandafter\def\csname pn@a.knap.l3.fp32.max\endcsname{137}% a.knap step cuda_v2 float32 over best numba_opt float32, max of 96 cases
 \expandafter\def\csname pn@a.knap.l3.fp32.median\endcsname{26}% a.knap step cuda_v2 float32 over best numba_opt float32, median of 96 cases
-\expandafter\def\csname pn@a.knap.l3.fp32.min\endcsname{0.24}% a.knap step cuda_v2 float32 over best numba_opt float32, min of 96 cases
-\expandafter\def\csname pn@a.knap.l3.fp32.slow\endcsname{12}% a.knap step cuda_v2 float32: % of cases slower than the best numba_opt run
+\expandafter\def\csname pn@a.knap.l3.fp32.min\endcsname{0.12}% a.knap step cuda_v2 float32 over best numba_opt float32, min of 96 cases
+\expandafter\def\csname pn@a.knap.l3.fp32.slow\endcsname{16}% a.knap step cuda_v2 float32: % of cases slower than the best numba_opt run
 \expandafter\def\csname pn@a.knap.l3.fp64.cases\endcsname{87}% a.knap cuda_v2 float64 cases
 \expandafter\def\csname pn@a.knap.l3.fp64.max\endcsname{63}% a.knap step cuda_v2 float64 over best numba_opt float64, max of 87 cases
 \expandafter\def\csname pn@a.knap.l3.fp64.median\endcsname{5.4}% a.knap step cuda_v2 float64 over best numba_opt float64, median of 87 cases
 \expandafter\def\csname pn@a.knap.l3.fp64.min\endcsname{0.12}% a.knap step cuda_v2 float64 over best numba_opt float64, min of 87 cases
 \expandafter\def\csname pn@a.knap.l3.fp64.slow\endcsname{36}% a.knap step cuda_v2 float64: % of cases slower than the best numba_opt run
+\expandafter\def\csname pn@a.knap.l4.fp32.b1.median\endcsname{1.6}% a.knap step cuda_v3 float32 B=1: median speedup
+\expandafter\def\csname pn@a.knap.l4.fp32.b1.slow\endcsname{43}% a.knap step cuda_v3 float32 B=1: % slower
+\expandafter\def\csname pn@a.knap.l4.fp32.b1024.median\endcsname{102}% a.knap step cuda_v3 float32 B=1024: median speedup
+\expandafter\def\csname pn@a.knap.l4.fp32.b1024.slow\endcsname{0}% a.knap step cuda_v3 float32 B=1024: % slower
+\expandafter\def\csname pn@a.knap.l4.fp32.b256.median\endcsname{96}% a.knap step cuda_v3 float32 B=256: median speedup
+\expandafter\def\csname pn@a.knap.l4.fp32.b256.slow\endcsname{5}% a.knap step cuda_v3 float32 B=256: % slower
+\expandafter\def\csname pn@a.knap.l4.fp32.b32.median\endcsname{6.7}% a.knap step cuda_v3 float32 B=32: median speedup
+\expandafter\def\csname pn@a.knap.l4.fp32.b32.slow\endcsname{29}% a.knap step cuda_v3 float32 B=32: % slower
+\expandafter\def\csname pn@a.knap.l4.fp32.b4096.median\endcsname{90}% a.knap step cuda_v3 float32 B=4096: median speedup
+\expandafter\def\csname pn@a.knap.l4.fp32.b4096.slow\endcsname{0}% a.knap step cuda_v3 float32 B=4096: % slower
 \expandafter\def\csname pn@a.knap.l4.fp32.cases\endcsname{96}% a.knap cuda_v3 float32 cases
 \expandafter\def\csname pn@a.knap.l4.fp32.max\endcsname{137}% a.knap step cuda_v3 float32 over best numba_opt float32, max of 96 cases
 \expandafter\def\csname pn@a.knap.l4.fp32.median\endcsname{25}% a.knap step cuda_v3 float32 over best numba_opt float32, median of 96 cases
-\expandafter\def\csname pn@a.knap.l4.fp32.min\endcsname{0.24}% a.knap step cuda_v3 float32 over best numba_opt float32, min of 96 cases
-\expandafter\def\csname pn@a.knap.l4.fp32.slow\endcsname{15}% a.knap step cuda_v3 float32: % of cases slower than the best numba_opt run
+\expandafter\def\csname pn@a.knap.l4.fp32.min\endcsname{0.15}% a.knap step cuda_v3 float32 over best numba_opt float32, min of 96 cases
+\expandafter\def\csname pn@a.knap.l4.fp32.slow\endcsname{17}% a.knap step cuda_v3 float32: % of cases slower than the best numba_opt run
+\expandafter\def\csname pn@a.knap.l4.fp64.b1.median\endcsname{0.54}% a.knap step cuda_v3 float64 B=1: median speedup
+\expandafter\def\csname pn@a.knap.l4.fp64.b1.slow\endcsname{67}% a.knap step cuda_v3 float64 B=1: % slower
+\expandafter\def\csname pn@a.knap.l4.fp64.b1024.median\endcsname{20}% a.knap step cuda_v3 float64 B=1024: median speedup
+\expandafter\def\csname pn@a.knap.l4.fp64.b1024.slow\endcsname{0}% a.knap step cuda_v3 float64 B=1024: % slower
+\expandafter\def\csname pn@a.knap.l4.fp64.b256.median\endcsname{20}% a.knap step cuda_v3 float64 B=256: median speedup
+\expandafter\def\csname pn@a.knap.l4.fp64.b256.slow\endcsname{17}% a.knap step cuda_v3 float64 B=256: % slower
+\expandafter\def\csname pn@a.knap.l4.fp64.b32.median\endcsname{5.6}% a.knap step cuda_v3 float64 B=32: median speedup
+\expandafter\def\csname pn@a.knap.l4.fp64.b32.slow\endcsname{38}% a.knap step cuda_v3 float64 B=32: % slower
+\expandafter\def\csname pn@a.knap.l4.fp64.b4096.median\endcsname{15}% a.knap step cuda_v3 float64 B=4096: median speedup
+\expandafter\def\csname pn@a.knap.l4.fp64.b4096.slow\endcsname{0}% a.knap step cuda_v3 float64 B=4096: % slower
 \expandafter\def\csname pn@a.knap.l4.fp64.cases\endcsname{87}% a.knap cuda_v3 float64 cases
 \expandafter\def\csname pn@a.knap.l4.fp64.max\endcsname{63}% a.knap step cuda_v3 float64 over best numba_opt float64, max of 87 cases
 \expandafter\def\csname pn@a.knap.l4.fp64.median\endcsname{5.6}% a.knap step cuda_v3 float64 over best numba_opt float64, median of 87 cases
@@ -39,7 +59,7 @@
 \expandafter\def\csname pn@a.knap.pt.fp32.cases\endcsname{96}% a.knap torch_naive float32 cases
 \expandafter\def\csname pn@a.knap.pt.fp32.max\endcsname{4.7}% a.knap step torch_naive float32 over best numba_opt float32, max of 96 cases
 \expandafter\def\csname pn@a.knap.pt.fp32.median\endcsname{0.083}% a.knap step torch_naive float32 over best numba_opt float32, median of 96 cases
-\expandafter\def\csname pn@a.knap.pt.fp32.min\endcsname{0.0011}% a.knap step torch_naive float32 over best numba_opt float32, min of 96 cases
+\expandafter\def\csname pn@a.knap.pt.fp32.min\endcsname{0.00083}% a.knap step torch_naive float32 over best numba_opt float32, min of 96 cases
 \expandafter\def\csname pn@a.knap.pt.fp32.slow\endcsname{77}% a.knap step torch_naive float32: % of cases slower than the best numba_opt run
 \expandafter\def\csname pn@a.knap.pt.fp64.cases\endcsname{87}% a.knap torch_naive float64 cases
 \expandafter\def\csname pn@a.knap.pt.fp64.max\endcsname{4.5}% a.knap step torch_naive float64 over best numba_opt float64, max of 87 cases
@@ -47,16 +67,16 @@
 \expandafter\def\csname pn@a.knap.pt.fp64.min\endcsname{0.00081}% a.knap step torch_naive float64 over best numba_opt float64, min of 87 cases
 \expandafter\def\csname pn@a.knap.pt.fp64.slow\endcsname{77}% a.knap step torch_naive float64: % of cases slower than the best numba_opt run
 \expandafter\def\csname pn@a.l4.floor\endcsname{0.0435}% smallest suite a step time of cuda_v3 FP32 (ms)
-\expandafter\def\csname pn@a.l4.fp32.slow\endcsname{26}% suite a step cuda_v3 float32: % slower than best numba_opt
+\expandafter\def\csname pn@a.l4.fp32.slow\endcsname{32}% suite a step cuda_v3 float32: % slower than best numba_opt
 \expandafter\def\csname pn@a.l4.fp64.slow\endcsname{44}% suite a step cuda_v3 float64: % slower than best numba_opt
 \expandafter\def\csname pn@a.notrun.l0\endcsname{27}% suite a step cuda_v1: cases not measured
 \expandafter\def\csname pn@a.notrun.l4\endcsname{18}% suite a step cuda_v3: cases not measured
 \expandafter\def\csname pn@a.notrun.pt\endcsname{30}% suite a step torch_naive: cases not measured
 \expandafter\def\csname pn@a.topk.l0.fp32.cases\endcsname{105}% a.topk cuda_v1 float32 cases
 \expandafter\def\csname pn@a.topk.l0.fp32.max\endcsname{44}% a.topk step cuda_v1 float32 over best numba_opt float32, max of 105 cases
-\expandafter\def\csname pn@a.topk.l0.fp32.median\endcsname{1.6}% a.topk step cuda_v1 float32 over best numba_opt float32, median of 105 cases
-\expandafter\def\csname pn@a.topk.l0.fp32.min\endcsname{0.047}% a.topk step cuda_v1 float32 over best numba_opt float32, min of 105 cases
-\expandafter\def\csname pn@a.topk.l0.fp32.slow\endcsname{38}% a.topk step cuda_v1 float32: % of cases slower than the best numba_opt run
+\expandafter\def\csname pn@a.topk.l0.fp32.median\endcsname{1.3}% a.topk step cuda_v1 float32 over best numba_opt float32, median of 105 cases
+\expandafter\def\csname pn@a.topk.l0.fp32.min\endcsname{0.031}% a.topk step cuda_v1 float32 over best numba_opt float32, min of 105 cases
+\expandafter\def\csname pn@a.topk.l0.fp32.slow\endcsname{46}% a.topk step cuda_v1 float32: % of cases slower than the best numba_opt run
 \expandafter\def\csname pn@a.topk.l0.fp64.cases\endcsname{105}% a.topk cuda_v1 float64 cases
 \expandafter\def\csname pn@a.topk.l0.fp64.max\endcsname{33}% a.topk step cuda_v1 float64 over best numba_opt float64, max of 105 cases
 \expandafter\def\csname pn@a.topk.l0.fp64.median\endcsname{0.56}% a.topk step cuda_v1 float64 over best numba_opt float64, median of 105 cases
@@ -64,19 +84,39 @@
 \expandafter\def\csname pn@a.topk.l0.fp64.slow\endcsname{58}% a.topk step cuda_v1 float64: % of cases slower than the best numba_opt run
 \expandafter\def\csname pn@a.topk.l3.fp32.cases\endcsname{105}% a.topk cuda_v2 float32 cases
 \expandafter\def\csname pn@a.topk.l3.fp32.max\endcsname{101}% a.topk step cuda_v2 float32 over best numba_opt float32, max of 105 cases
-\expandafter\def\csname pn@a.topk.l3.fp32.median\endcsname{2.1}% a.topk step cuda_v2 float32 over best numba_opt float32, median of 105 cases
-\expandafter\def\csname pn@a.topk.l3.fp32.min\endcsname{0.075}% a.topk step cuda_v2 float32 over best numba_opt float32, min of 105 cases
-\expandafter\def\csname pn@a.topk.l3.fp32.slow\endcsname{38}% a.topk step cuda_v2 float32: % of cases slower than the best numba_opt run
+\expandafter\def\csname pn@a.topk.l3.fp32.median\endcsname{1.6}% a.topk step cuda_v2 float32 over best numba_opt float32, median of 105 cases
+\expandafter\def\csname pn@a.topk.l3.fp32.min\endcsname{0.049}% a.topk step cuda_v2 float32 over best numba_opt float32, min of 105 cases
+\expandafter\def\csname pn@a.topk.l3.fp32.slow\endcsname{45}% a.topk step cuda_v2 float32: % of cases slower than the best numba_opt run
 \expandafter\def\csname pn@a.topk.l3.fp64.cases\endcsname{105}% a.topk cuda_v2 float64 cases
 \expandafter\def\csname pn@a.topk.l3.fp64.max\endcsname{44}% a.topk step cuda_v2 float64 over best numba_opt float64, max of 105 cases
 \expandafter\def\csname pn@a.topk.l3.fp64.median\endcsname{0.53}% a.topk step cuda_v2 float64 over best numba_opt float64, median of 105 cases
 \expandafter\def\csname pn@a.topk.l3.fp64.min\endcsname{0.031}% a.topk step cuda_v2 float64 over best numba_opt float64, min of 105 cases
 \expandafter\def\csname pn@a.topk.l3.fp64.slow\endcsname{57}% a.topk step cuda_v2 float64: % of cases slower than the best numba_opt run
+\expandafter\def\csname pn@a.topk.l4.fp32.b1.median\endcsname{0.23}% a.topk step cuda_v3 float32 B=1: median speedup
+\expandafter\def\csname pn@a.topk.l4.fp32.b1.slow\endcsname{95}% a.topk step cuda_v3 float32 B=1: % slower
+\expandafter\def\csname pn@a.topk.l4.fp32.b1024.median\endcsname{7}% a.topk step cuda_v3 float32 B=1024: median speedup
+\expandafter\def\csname pn@a.topk.l4.fp32.b1024.slow\endcsname{14}% a.topk step cuda_v3 float32 B=1024: % slower
+\expandafter\def\csname pn@a.topk.l4.fp32.b256.median\endcsname{2.1}% a.topk step cuda_v3 float32 B=256: median speedup
+\expandafter\def\csname pn@a.topk.l4.fp32.b256.slow\endcsname{43}% a.topk step cuda_v3 float32 B=256: % slower
+\expandafter\def\csname pn@a.topk.l4.fp32.b32.median\endcsname{0.38}% a.topk step cuda_v3 float32 B=32: median speedup
+\expandafter\def\csname pn@a.topk.l4.fp32.b32.slow\endcsname{71}% a.topk step cuda_v3 float32 B=32: % slower
+\expandafter\def\csname pn@a.topk.l4.fp32.b4096.median\endcsname{46}% a.topk step cuda_v3 float32 B=4096: median speedup
+\expandafter\def\csname pn@a.topk.l4.fp32.b4096.slow\endcsname{5}% a.topk step cuda_v3 float32 B=4096: % slower
 \expandafter\def\csname pn@a.topk.l4.fp32.cases\endcsname{105}% a.topk cuda_v3 float32 cases
 \expandafter\def\csname pn@a.topk.l4.fp32.max\endcsname{101}% a.topk step cuda_v3 float32 over best numba_opt float32, max of 105 cases
-\expandafter\def\csname pn@a.topk.l4.fp32.median\endcsname{2}% a.topk step cuda_v3 float32 over best numba_opt float32, median of 105 cases
-\expandafter\def\csname pn@a.topk.l4.fp32.min\endcsname{0.12}% a.topk step cuda_v3 float32 over best numba_opt float32, min of 105 cases
-\expandafter\def\csname pn@a.topk.l4.fp32.slow\endcsname{37}% a.topk step cuda_v3 float32: % of cases slower than the best numba_opt run
+\expandafter\def\csname pn@a.topk.l4.fp32.median\endcsname{1.5}% a.topk step cuda_v3 float32 over best numba_opt float32, median of 105 cases
+\expandafter\def\csname pn@a.topk.l4.fp32.min\endcsname{0.079}% a.topk step cuda_v3 float32 over best numba_opt float32, min of 105 cases
+\expandafter\def\csname pn@a.topk.l4.fp32.slow\endcsname{46}% a.topk step cuda_v3 float32: % of cases slower than the best numba_opt run
+\expandafter\def\csname pn@a.topk.l4.fp64.b1.median\endcsname{0.1}% a.topk step cuda_v3 float64 B=1: median speedup
+\expandafter\def\csname pn@a.topk.l4.fp64.b1.slow\endcsname{100}% a.topk step cuda_v3 float64 B=1: % slower
+\expandafter\def\csname pn@a.topk.l4.fp64.b1024.median\endcsname{2.7}% a.topk step cuda_v3 float64 B=1024: median speedup
+\expandafter\def\csname pn@a.topk.l4.fp64.b1024.slow\endcsname{33}% a.topk step cuda_v3 float64 B=1024: % slower
+\expandafter\def\csname pn@a.topk.l4.fp64.b256.median\endcsname{2.1}% a.topk step cuda_v3 float64 B=256: median speedup
+\expandafter\def\csname pn@a.topk.l4.fp64.b256.slow\endcsname{48}% a.topk step cuda_v3 float64 B=256: % slower
+\expandafter\def\csname pn@a.topk.l4.fp64.b32.median\endcsname{0.21}% a.topk step cuda_v3 float64 B=32: median speedup
+\expandafter\def\csname pn@a.topk.l4.fp64.b32.slow\endcsname{71}% a.topk step cuda_v3 float64 B=32: % slower
+\expandafter\def\csname pn@a.topk.l4.fp64.b4096.median\endcsname{7.6}% a.topk step cuda_v3 float64 B=4096: median speedup
+\expandafter\def\csname pn@a.topk.l4.fp64.b4096.slow\endcsname{33}% a.topk step cuda_v3 float64 B=4096: % slower
 \expandafter\def\csname pn@a.topk.l4.fp64.cases\endcsname{105}% a.topk cuda_v3 float64 cases
 \expandafter\def\csname pn@a.topk.l4.fp64.max\endcsname{44}% a.topk step cuda_v3 float64 over best numba_opt float64, max of 105 cases
 \expandafter\def\csname pn@a.topk.l4.fp64.median\endcsname{0.53}% a.topk step cuda_v3 float64 over best numba_opt float64, median of 105 cases
@@ -90,8 +130,8 @@
 \expandafter\def\csname pn@a.topk.l4pt.fp64.min\endcsname{8.5}% a.topk step cuda_v3 over torch_naive float64, min of 102 cases
 \expandafter\def\csname pn@a.topk.pt.fp32.cases\endcsname{105}% a.topk torch_naive float32 cases
 \expandafter\def\csname pn@a.topk.pt.fp32.max\endcsname{1.8}% a.topk step torch_naive float32 over best numba_opt float32, max of 105 cases
-\expandafter\def\csname pn@a.topk.pt.fp32.median\endcsname{0.0046}% a.topk step torch_naive float32 over best numba_opt float32, median of 105 cases
-\expandafter\def\csname pn@a.topk.pt.fp32.min\endcsname{0.00038}% a.topk step torch_naive float32 over best numba_opt float32, min of 105 cases
+\expandafter\def\csname pn@a.topk.pt.fp32.median\endcsname{0.004}% a.topk step torch_naive float32 over best numba_opt float32, median of 105 cases
+\expandafter\def\csname pn@a.topk.pt.fp32.min\endcsname{0.00016}% a.topk step torch_naive float32 over best numba_opt float32, min of 105 cases
 \expandafter\def\csname pn@a.topk.pt.fp32.slow\endcsname{97}% a.topk step torch_naive float32: % of cases slower than the best numba_opt run
 \expandafter\def\csname pn@a.topk.pt.fp64.cases\endcsname{102}% a.topk torch_naive float64 cases
 \expandafter\def\csname pn@a.topk.pt.fp64.max\endcsname{1.5}% a.topk step torch_naive float64 over best numba_opt float64, max of 102 cases
@@ -118,6 +158,9 @@
 \expandafter\def\csname pn@abl.mem.l2.fp32.min\endcsname{0.4}% ablation peak memory cuda_v2_fused/cuda_v1 float32, min
 \expandafter\def\csname pn@abl.mem.l2.fp64.max\endcsname{0.45}% ablation peak memory cuda_v2_fused/cuda_v1 float64, max
 \expandafter\def\csname pn@abl.mem.l2.fp64.min\endcsname{0.4}% ablation peak memory cuda_v2_fused/cuda_v1 float64, min
+\expandafter\def\csname pn@abl.s1.samelaunch\endcsname{10}% S1 FP32: % difference of the L3 and L4 medians, which run the same launch
+\expandafter\def\csname pn@abl.s2.l2.threads\endcsname{1024}% S2 FP32 cuda_v2_fused: threads per group of the VJP launch (block1024)
+\expandafter\def\csname pn@abl.s2.l3.threads\endcsname{128}% S2 FP32 cuda_v2: threads per group of the VJP launch (block128)
 \expandafter\def\csname pn@abl.tiles.fp32\endcsname{98}% cuda_v3 float32 blocks per instance at the B=1 ablation shape
 \expandafter\def\csname pn@abl.tiles.fp64\endcsname{391}% cuda_v3 float64 blocks per instance at the B=1 ablation shape
 \expandafter\def\csname pn@abl.tilethreads.fp32\endcsname{1024}% cuda_v3 float32 threads per block at the B=1 ablation shape
@@ -155,9 +198,9 @@
 \expandafter\def\csname pn@b.big.l4l3.fp64\endcsname{115}% cuda_v3 over cuda_v2 at that shape
 \expandafter\def\csname pn@b.cmax\endcsname{1\,000\,000}% largest capacity of suite b
 \expandafter\def\csname pn@b.knap.l0.fp32.cases\endcsname{75}% b.knap cuda_v1 float32 cases
-\expandafter\def\csname pn@b.knap.l0.fp32.max\endcsname{59}% b.knap step cuda_v1 float32 over best numba_opt float32, max of 75 cases
-\expandafter\def\csname pn@b.knap.l0.fp32.median\endcsname{7.4}% b.knap step cuda_v1 float32 over best numba_opt float32, median of 75 cases
-\expandafter\def\csname pn@b.knap.l0.fp32.min\endcsname{0.48}% b.knap step cuda_v1 float32 over best numba_opt float32, min of 75 cases
+\expandafter\def\csname pn@b.knap.l0.fp32.max\endcsname{28}% b.knap step cuda_v1 float32 over best numba_opt float32, max of 75 cases
+\expandafter\def\csname pn@b.knap.l0.fp32.median\endcsname{7.2}% b.knap step cuda_v1 float32 over best numba_opt float32, median of 75 cases
+\expandafter\def\csname pn@b.knap.l0.fp32.min\endcsname{0.35}% b.knap step cuda_v1 float32 over best numba_opt float32, min of 75 cases
 \expandafter\def\csname pn@b.knap.l0.fp32.slow\endcsname{1}% b.knap step cuda_v1 float32: % of cases slower than the best numba_opt run
 \expandafter\def\csname pn@b.knap.l0.fp64.cases\endcsname{69}% b.knap cuda_v1 float64 cases
 \expandafter\def\csname pn@b.knap.l0.fp64.max\endcsname{7.5}% b.knap step cuda_v1 float64 over best numba_opt float64, max of 69 cases
@@ -165,8 +208,8 @@
 \expandafter\def\csname pn@b.knap.l0.fp64.min\endcsname{0.12}% b.knap step cuda_v1 float64 over best numba_opt float64, min of 69 cases
 \expandafter\def\csname pn@b.knap.l0.fp64.slow\endcsname{48}% b.knap step cuda_v1 float64: % of cases slower than the best numba_opt run
 \expandafter\def\csname pn@b.knap.l3.fp32.cases\endcsname{78}% b.knap cuda_v2 float32 cases
-\expandafter\def\csname pn@b.knap.l3.fp32.max\endcsname{61}% b.knap step cuda_v2 float32 over best numba_opt float32, max of 78 cases
-\expandafter\def\csname pn@b.knap.l3.fp32.median\endcsname{7.3}% b.knap step cuda_v2 float32 over best numba_opt float32, median of 78 cases
+\expandafter\def\csname pn@b.knap.l3.fp32.max\endcsname{29}% b.knap step cuda_v2 float32 over best numba_opt float32, max of 78 cases
+\expandafter\def\csname pn@b.knap.l3.fp32.median\endcsname{6.4}% b.knap step cuda_v2 float32 over best numba_opt float32, median of 78 cases
 \expandafter\def\csname pn@b.knap.l3.fp32.min\endcsname{1.5}% b.knap step cuda_v2 float32 over best numba_opt float32, min of 78 cases
 \expandafter\def\csname pn@b.knap.l3.fp32.slow\endcsname{0}% b.knap step cuda_v2 float32: % of cases slower than the best numba_opt run
 \expandafter\def\csname pn@b.knap.l3.fp64.cases\endcsname{69}% b.knap cuda_v2 float64 cases
@@ -175,9 +218,9 @@
 \expandafter\def\csname pn@b.knap.l3.fp64.min\endcsname{0.12}% b.knap step cuda_v2 float64 over best numba_opt float64, min of 69 cases
 \expandafter\def\csname pn@b.knap.l3.fp64.slow\endcsname{52}% b.knap step cuda_v2 float64: % of cases slower than the best numba_opt run
 \expandafter\def\csname pn@b.knap.l4.fp32.cases\endcsname{78}% b.knap cuda_v3 float32 cases
-\expandafter\def\csname pn@b.knap.l4.fp32.max\endcsname{324}% b.knap step cuda_v3 float32 over best numba_opt float32, max of 78 cases
+\expandafter\def\csname pn@b.knap.l4.fp32.max\endcsname{313}% b.knap step cuda_v3 float32 over best numba_opt float32, max of 78 cases
 \expandafter\def\csname pn@b.knap.l4.fp32.median\endcsname{51}% b.knap step cuda_v3 float32 over best numba_opt float32, median of 78 cases
-\expandafter\def\csname pn@b.knap.l4.fp32.min\endcsname{2.7}% b.knap step cuda_v3 float32 over best numba_opt float32, min of 78 cases
+\expandafter\def\csname pn@b.knap.l4.fp32.min\endcsname{2}% b.knap step cuda_v3 float32 over best numba_opt float32, min of 78 cases
 \expandafter\def\csname pn@b.knap.l4.fp32.slow\endcsname{0}% b.knap step cuda_v3 float32: % of cases slower than the best numba_opt run
 \expandafter\def\csname pn@b.knap.l4.fp64.cases\endcsname{69}% b.knap cuda_v3 float64 cases
 \expandafter\def\csname pn@b.knap.l4.fp64.max\endcsname{125}% b.knap step cuda_v3 float64 over best numba_opt float64, max of 69 cases
@@ -193,7 +236,7 @@
 \expandafter\def\csname pn@b.knap.pt.fp32.cases\endcsname{69}% b.knap torch_naive float32 cases
 \expandafter\def\csname pn@b.knap.pt.fp32.max\endcsname{12}% b.knap step torch_naive float32 over best numba_opt float32, max of 69 cases
 \expandafter\def\csname pn@b.knap.pt.fp32.median\endcsname{0.19}% b.knap step torch_naive float32 over best numba_opt float32, median of 69 cases
-\expandafter\def\csname pn@b.knap.pt.fp32.min\endcsname{0.0059}% b.knap step torch_naive float32 over best numba_opt float32, min of 69 cases
+\expandafter\def\csname pn@b.knap.pt.fp32.min\endcsname{0.0048}% b.knap step torch_naive float32 over best numba_opt float32, min of 69 cases
 \expandafter\def\csname pn@b.knap.pt.fp32.slow\endcsname{71}% b.knap step torch_naive float32: % of cases slower than the best numba_opt run
 \expandafter\def\csname pn@b.knap.pt.fp64.cases\endcsname{69}% b.knap torch_naive float64 cases
 \expandafter\def\csname pn@b.knap.pt.fp64.max\endcsname{11}% b.knap step torch_naive float64 over best numba_opt float64, max of 69 cases
@@ -208,15 +251,19 @@
 \expandafter\def\csname pn@cases.ablation\endcsname{280}% rows of suite ablation
 \expandafter\def\csname pn@cases.b\endcsname{5\,544}% rows of suite b
 \expandafter\def\csname pn@cases.cpuscaling\endcsname{27}% rows of suite cpu_scaling
+\expandafter\def\csname pn@cases.measured\endcsname{19\,657}% rows of all suites with status ok
+\expandafter\def\csname pn@cases.shapes\endcsname{98}% distinct (suite, constraint, B, n, C) of suites a and b
 \expandafter\def\csname pn@cases.total\endcsname{20\,791}% rows of all suites
+\expandafter\def\csname pn@cpu.fp32from64\endcsname{33}% suites a+b step: % of cases whose FP32 baseline is an FP64 run
 \expandafter\def\csname pn@cpu.large.1\endcsname{2\,717}% cpu_scaling numba_opt B=1 n=1000 C=1e5 1T ms
 \expandafter\def\csname pn@cpu.large.12\endcsname{945}% cpu_scaling numba_opt B=1 n=1000 C=1e5 12T ms
 \expandafter\def\csname pn@cpu.large.20\endcsname{2\,278}% cpu_scaling numba_opt B=1 n=1000 C=1e5 20T ms
 \expandafter\def\csname pn@cpu.large.8\endcsname{1\,029}% cpu_scaling numba_opt B=1 n=1000 C=1e5 8T ms
+\expandafter\def\csname pn@cpu.large.b.penalty\endcsname{2}% suite b all-thread FP64 time of the same shape / best-thread time of the scaling suite
 \expandafter\def\csname pn@cpu.large.best\endcsname{945}% its time (ms)
 \expandafter\def\csname pn@cpu.large.bestthreads\endcsname{12}% thread count with the fastest large-C step
 \expandafter\def\csname pn@cpu.large.toppenalty\endcsname{2.4}% all-thread time / best-thread time at large C
-\expandafter\def\csname pn@cpu.onebest\endcsname{21}% suites a+b step: % of cases where numba_opt 1T beats all threads
+\expandafter\def\csname pn@cpu.onebest.fp64\endcsname{21}% suites a+b step FP64 (both thread counts measured): % of cases where 1T beats all threads
 \expandafter\def\csname pn@cpu.ref.1\endcsname{615}% cpu_scaling numba_ref B=256 n=100 1T ms
 \expandafter\def\csname pn@cpu.ref.12\endcsname{1\,185}% cpu_scaling numba_ref B=256 n=100 12T ms
 \expandafter\def\csname pn@cpu.ref.20\endcsname{1\,275}% cpu_scaling numba_ref B=256 n=100 20T ms
@@ -247,9 +294,9 @@
 \expandafter\def\csname pn@env.sms\endcsname{128}% env.json gpu_sm_count
 \expandafter\def\csname pn@env.threads\endcsname{20}% env.json numba_num_threads
 \expandafter\def\csname pn@env.torch\endcsname{2.14.1}% env.json packages.torch
-\expandafter\def\csname pn@ex.1.10.cpu.fp32\endcsname{0.0283}% suite a knapsack shannon step B=1 n=10 best numba_opt float32
+\expandafter\def\csname pn@ex.1.10.cpu.fp32\endcsname{0.017}% suite a knapsack shannon step B=1 n=10 best numba_opt float32
 \expandafter\def\csname pn@ex.1.10.cpu.fp64\endcsname{0.017}% suite a knapsack shannon step B=1 n=10 best numba_opt float64
-\expandafter\def\csname pn@ex.1.10.cputhreads.fp32\endcsname{20}% its thread count
+\expandafter\def\csname pn@ex.1.10.cputhreads.fp32\endcsname{1}% its thread count
 \expandafter\def\csname pn@ex.1.10.cputhreads.fp64\endcsname{1}% its thread count
 \expandafter\def\csname pn@ex.1.10.l0.fp32\endcsname{0.0727}% suite a knapsack shannon step B=1 n=10 cuda_v1 float32 median ms
 \expandafter\def\csname pn@ex.1.10.l0.fp64\endcsname{0.141}% suite a knapsack shannon step B=1 n=10 cuda_v1 float64 median ms
@@ -257,7 +304,7 @@
 \expandafter\def\csname pn@ex.1.10.l3.fp64\endcsname{0.131}% suite a knapsack shannon step B=1 n=10 cuda_v2 float64 median ms
 \expandafter\def\csname pn@ex.1.10.l4.fp32\endcsname{0.104}% suite a knapsack shannon step B=1 n=10 cuda_v3 float32 median ms
 \expandafter\def\csname pn@ex.1.10.l4.fp64\endcsname{0.127}% suite a knapsack shannon step B=1 n=10 cuda_v3 float64 median ms
-\expandafter\def\csname pn@ex.1.10.l4x.fp32\endcsname{0.27}% speedup of that example
+\expandafter\def\csname pn@ex.1.10.l4x.fp32\endcsname{0.16}% speedup of that example
 \expandafter\def\csname pn@ex.1.10.l4x.fp64\endcsname{0.13}% speedup of that example
 \expandafter\def\csname pn@ex.1.10.pt.fp32\endcsname{9.89}% suite a knapsack shannon step B=1 n=10 torch_naive float32 median ms
 \expandafter\def\csname pn@ex.1.10.pt.fp64\endcsname{9.29}% suite a knapsack shannon step B=1 n=10 torch_naive float64 median ms
@@ -303,13 +350,19 @@
 \expandafter\def\csname pn@prof.1024.l3.gbps\endcsname{752}% cuda_v2 FP32 B=1024 n=250 achieved DRAM GB/s
 \expandafter\def\csname pn@prof.b1.l3.dram\endcsname{0.82}% cuda_v2 FP32 B=1 n=100 C=1e5 dram_pct
 \expandafter\def\csname pn@prof.b1.l3.gbps\endcsname{8.1}% cuda_v2 FP32 B=1 n=100 C=1e5 dram_gbps
+\expandafter\def\csname pn@prof.b1.l3.l2\endcsname{78}% cuda_v2 FP32 B=1 n=100 C=1e5 l2_hit_pct
 \expandafter\def\csname pn@prof.b1.l3.sm\endcsname{0.5}% cuda_v2 FP32 B=1 n=100 C=1e5 sm_pct
 \expandafter\def\csname pn@prof.b1.l4.dram\endcsname{21}% cuda_v3 FP32 B=1 n=100 C=1e5 dram_pct
 \expandafter\def\csname pn@prof.b1.l4.gbps\endcsname{204}% cuda_v3 FP32 B=1 n=100 C=1e5 dram_gbps
+\expandafter\def\csname pn@prof.b1.l4.l2\endcsname{85}% cuda_v3 FP32 B=1 n=100 C=1e5 l2_hit_pct
 \expandafter\def\csname pn@prof.b1.l4.sm\endcsname{22}% cuda_v3 FP32 B=1 n=100 C=1e5 sm_pct
 \expandafter\def\csname pn@prof.configs\endcsname{70}% profiled configurations
+\expandafter\def\csname pn@prof.dram.l1.fp32.max\endcsname{0.97}% DRAM bytes cuda_v2_rows/cuda_v1, FP32 only, max
+\expandafter\def\csname pn@prof.dram.l1.fp32.min\endcsname{0.93}% DRAM bytes cuda_v2_rows/cuda_v1, FP32 only, min
 \expandafter\def\csname pn@prof.dram.l1.max\endcsname{0.97}% DRAM bytes cuda_v2_rows/cuda_v1, max
 \expandafter\def\csname pn@prof.dram.l1.min\endcsname{0.92}% DRAM bytes cuda_v2_rows/cuda_v1, min over shapes and precisions
+\expandafter\def\csname pn@prof.dram.l2.fp32.max\endcsname{0.39}% DRAM bytes cuda_v2_fused/cuda_v1, FP32 only, max
+\expandafter\def\csname pn@prof.dram.l2.fp32.min\endcsname{0.33}% DRAM bytes cuda_v2_fused/cuda_v1, FP32 only, min
 \expandafter\def\csname pn@prof.dram.l2.max\endcsname{0.46}% DRAM bytes cuda_v2_fused/cuda_v1, max
 \expandafter\def\csname pn@prof.dram.l2.min\endcsname{0.33}% DRAM bytes cuda_v2_fused/cuda_v1, min over shapes and precisions
 \expandafter\def\csname pn@prof.fp32.sm.max\endcsname{61}% SM throughput % of FP32 configurations with B >= 256, max
@@ -332,3 +385,8 @@
 \expandafter\def\csname pn@tie.tsallis.share\endcsname{0}% tsallis: % of instances whose VJP moves > 1e-6
 \expandafter\def\csname pn@tie.tsallis.vjp\endcsname{$2.1\times10^{-9}$}% tsallis: largest VJP change
 \expandafter\def\csname pn@tie.tsallis.y\endcsname{$3.6\times10^{-13}$}% tsallis: largest change of y
+\expandafter\def\csname pn@var.repeats.min\endcsname{3}% fewest timed calls of a measured row
+\expandafter\def\csname pn@var.spread50\endcsname{5}% GPU step rows of suites a+b: median of (p90-p10)/median in %
+\expandafter\def\csname pn@var.spread90\endcsname{38}% GPU step rows of suites a+b: 90th percentile of (p90-p10)/median in %
+\expandafter\def\csname pn@var.spread90.long\endcsname{21}% same, steps of at least 1 ms only
+\expandafter\def\csname pn@var.spread90.short\endcsname{71}% same, steps under 1 ms only

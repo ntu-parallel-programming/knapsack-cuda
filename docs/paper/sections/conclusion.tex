@@ -2,21 +2,24 @@
 \label{sec:conclusion}
 
 We parallelized the smoothed dynamic programs behind differentiable Knapsack and Top-k operators on a
-GPU. A ladder of five implementations shows which decisions matter. Fusing the reductions into the
+GPU, with five successive implementations that show which decisions matter. Fusing the reductions into the
 sweeps and recomputing the marginals cut the DRAM traffic and the memory of a training step. Warp groups
-and tuned launches use the bandwidth better for many small instances. Splitting one instance over several
-thread blocks with grid synchronization is what makes few wide instances fast. On an RTX~4090, a training
-step of the Knapsack layer in FP32 is a median \pn{a.knap.l4.fp32.median}\x faster than a tuned CPU
-implementation in the same precision, \pn{b.knap.l4.fp32.median}\x for large capacities, and
-\pn{a.knap.l4pt.fp32.median}\x faster than an eager PyTorch implementation.
+and tuned launches use the memory bandwidth better. Splitting one instance over several thread blocks
+with grid synchronization speeds up a single wide instance by up to \pn{abl.l4.fp32.max}\x in FP32. On an
+RTX~4090, the median speedup of an FP32 training step of the Knapsack layer over the fastest measured CPU
+run is \pn{a.knap.l4.fp32.median}\x in the training regime and \pn{b.knap.l4.fp32.median}\x for large
+capacities. For small batches of short instances and for most Top-k problems with fewer than 256
+instances, the CPU remains faster.
 
 \paragraph{Limitations.} We measure the operators, not the end-to-end training of a model, so the effect
 on a full training run depends on how much of a step the layer takes. All results come from one
-consumer GPU whose FP64 throughput is low, so FP64 results on data-center GPUs may differ substantially.
-The CPU baseline was measured with one and all threads, and the scaling suite shows that an intermediate
-thread count can be faster for single instances with large capacities. Two tables of size $O(BnC)$ remain
-during the VJP, which still limits the largest batch and capacity, and sampling uses the L0 kernel at
-every level.
+consumer GPU with little FP64 throughput, running under WSL2, whose display driver adds launch latency,
+so small problems and FP64 results may differ on data-center GPUs under Linux. Our measurements use tuned
+launches, while the layer can also use a fixed rule that we did not measure. The FP32 CPU baseline was
+measured with all threads only, and the scaling suite shows that intermediate thread counts can be faster
+for single instances. Numba-Opt stores all tables like the reference, and a CPU version of the fusion of
+L2 would narrow the gap. We did not compare against a compiled PyTorch implementation. Two tables of
+size $O(BnC)$ remain during the VJP, and sampling uses the L0 kernel at every level and was not evaluated.
 
 \paragraph{Future work.} Checkpointing a few rows and recomputing the rest would bring the memory of the
 VJP below $O(BnC)$. Capturing the kernels of a step in a CUDA graph would reduce the launch latency that

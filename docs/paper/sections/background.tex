@@ -29,10 +29,11 @@ for the later sweeps. Algorithm~2 (\emph{layer}) is a backward sweep over $i=n,\
 the marginal probability $E[i,c]$ that the smoothed solution passes through state $(i,c)$ and
 accumulates $y_i=\sum_c E[i,c]\,Q[i,c]$. Algorithm~3 (\emph{sampling}) draws exact subsets from the
 distribution defined by $Q$, one item at a time from $i=n$ down to 1. Algorithm~4 computes the VJP
-$z^\top\nabla_\theta y$ for a cotangent $z$. Because $y$ is a gradient, its Jacobian is a symmetric
-Hessian, so the VJP equals the gradient of the directional derivative $\langle y,z\rangle$. A forward
-sweep propagates this directional derivative $\dot V[i,c]$ through the table, and a backward sweep
-differentiates it.
+$z^\top\nabla_\theta y$ for a cotangent $z$, which is the gradient of $\langle y,z\rangle$ with respect
+to $\theta$. Since $y=\nabla_\theta V[n,C]$, the inner product $\langle y,z\rangle$ is the directional
+derivative of $V[n,C]$ along $z$. A forward sweep computes it by propagating
+$\dot V[i,c]=\langle\nabla_\theta V[i,c],z\rangle$ through the table, and a backward sweep
+differentiates the result with respect to $\theta$.
 When the operator is a hidden layer, a training step runs Algorithms 1, 2 and 4: one forward pass and
 one backward pass of the layer. We call this sequence a \emph{step} and use it as the main measure. The
 reference implementation keeps $V$, $Q$ and $E$ as full tables and adds $\dot V$ and its adjoint for the
@@ -80,7 +81,7 @@ $(i,c)$ depends only on row $i-1$ (Figure~\ref{fig:dependency}). Every sweep is 
 $n$ dependent steps, each parallel over the $C+1$ columns of a row and over the $B$ independent
 instances. The backward sweeps read row $i+1$ at columns $c$ and $c+w_{i+1}$ and have the same
 structure in reverse. The total work of a step is $O(BnC)$ with $O(n)$ dependent steps. Two properties
-shape the GPU design. First, the per-row parallelism $B(C+1)$ varies over five orders of magnitude in
-practice, from a single instance with a narrow Top-k row ($C=k$) to thousands of instances or a capacity
-of one million. Second, the sweeps read and write whole tables, so their cost is dominated by memory
+shape the GPU design. First, the per-row parallelism $B(C+1)$ ranges in
+our benchmarks over almost seven orders of magnitude, from a single Top-k instance with two columns
+($C=k=1$) to thousands of instances with thousands of columns or a single capacity of one million. Second, the sweeps read and write whole tables, so their cost is dominated by memory
 traffic unless the tables are avoided.

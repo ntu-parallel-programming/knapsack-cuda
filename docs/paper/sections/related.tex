@@ -16,10 +16,12 @@ the operators. It makes the existing algorithms fast on GPUs.
 \paragraph{Dynamic programming on GPUs.} Boyer et al.~\cite{boyer2012knapsack} solve the 0-1 Knapsack
 problem exactly on a GPU with a row-parallel DP and compress the table that the backtracking needs.
 CUDASW++~\cite{liu2009cudasw} accelerates Smith-Waterman alignment, a DP with an anti-diagonal
-wavefront, for database searches. Both target one large exact problem or many independent alignments.
-Our setting differs in three ways: the DP is smoothed and must be differentiated, which adds backward
-sweeps and stored tables, it runs on a batch of instances inside a training step, and the instances
-range from a few cells per row to a million.
+wavefront, for database searches. Differentiable DPs also run on GPUs. The CTC loss of speech
+recognition~\cite{graves2006ctc} is a forward-backward DP with widely used GPU implementations, and
+Torch-Struct~\cite{rush2020torchstruct} expresses many structured DPs as batched semiring operations on
+PyTorch tensors, similar in spirit to our PyTorch baseline. Our setting differs from these in three ways. The
+Knapsack DP has data-dependent dependencies through the weights, its VJP needs a forward and a backward
+sweep of its own, and the instances range from a few cells per row to a million.
 
 \paragraph{Grid barriers.} Xiao and Feng~\cite{xiao2010barrier} showed that barriers between thread
 blocks on the GPU can replace kernel relaunches for iterative algorithms, including a

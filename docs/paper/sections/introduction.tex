@@ -19,39 +19,38 @@ backpropagation, comes from further sweeps over the DP table. The approach handl
 weights, exact Top-k as a special case, and sparse regularizers, and it can sample discrete subsets.
 
 These operators are expensive. For a batch of $B$ instances with $n$ items and capacity $C$, one
-training step sweeps $B$ tables of $(n+1)\times(C+1)$ cells three to four times, and the sweeps over the
-rows are sequential. The authors provide a just-in-time compiled CPU implementation in
+training step sweeps $B$ tables of $(n+1)\times(C+1)$ cells three to four times, and the rows of each
+sweep are processed in order. The authors provide a just-in-time compiled CPU implementation in
 Numba~\cite{lam2015numba} and state that they chose it ``to achieve high-performance execution without
-custom CUDA kernels.'' They also name the $O(nC)$ memory footprint of the stored tables as a limitation
-and suggest recomputation as a remedy. A model whose other layers run on a GPU must therefore either copy
-its values to the host in every step or rely on a framework implementation. We measured such an eager
-PyTorch implementation~\cite{paszke2019pytorch}, which issues a few tensor operations per DP row. In
-single precision it is slower than a tuned CPU implementation in \pn{a.knap.pt.fp32.slow}\% of the
-Knapsack training steps we measured, because it launches short kernels for every row and stores every
-table in full.
+custom CUDA kernels.'' They also name the $O(nC)$ memory of the stored tables as a limitation and
+suggest recomputation as a remedy. A model whose other layers run on a GPU must therefore copy its
+values to the host in every step or rely on a framework implementation. An eager PyTorch
+implementation~\cite{paszke2019pytorch}, which issues a few tensor operations per DP row, is slower than
+a tuned CPU implementation in \pn{a.knap.pt.fp32.slow}\% of the single-precision Knapsack training
+steps of our main benchmark.
 
-This paper shows how to run these DPs efficiently on a GPU and quantifies what each design decision
+This paper shows how to run these DPs efficiently on a GPU and measures what each design decision
 contributes. We make the following contributions.
 \begin{itemize}
-  \item We analyze the dependency structure of the four algorithms of the operator (value, layer output,
-    sampling and VJP) and derive a decomposition that is parallel over instances and capacities and
-    sequential over items (Section~\ref{sec:background}).
-  \item We design a ladder of five CUDA implementations, L0 to L4, in which each level adds one
-    optimization: rows in shared memory, fused reductions with recomputation that reduce the stored
-    tables of the VJP from five to two, one warp per instance with autotuned launches for narrow rows,
-    and several thread blocks per instance with cooperative grid synchronization and deterministic
-    reductions for wide rows (Section~\ref{sec:design}).
-  \item We evaluate the ladder on an RTX~4090 over \pn{cases.total} measured configurations against
-    the official CPU code, a tuned multi-threaded CPU implementation and an eager PyTorch
-    implementation, with an ablation of every level and Nsight Compute hardware counters that explain
-    the gains (Section~\ref{sec:eval}).
+  \item We design five successive CUDA implementations, L0 to L4. Each adds one optimization to the
+    previous one: rows in shared memory, fused reductions with recomputation that reduce the tables
+    stored for the VJP from five to two, one warp per instance with tuned launches, and several thread
+    blocks per instance with cooperative grid synchronization and deterministic reductions
+    (Section~\ref{sec:design}).
+  \item We evaluate them on an RTX~4090 over \pn{cases.shapes} problem shapes and
+    \pn{cases.measured} measurements against the official CPU code, a tuned CPU implementation and an
+    eager PyTorch implementation. An ablation and Nsight Compute counters attribute the gains, and we
+    report the regimes in which the GPU is slower (Section~\ref{sec:eval}).
+  \item We test the kernels on a CPU emulator that runs the threads of a group in adversarial orders
+    and poisons all buffers, which turns missing barriers into deterministic failures
+    (Section~\ref{sec:verification}).
 \end{itemize}
 
-For a training step of the Knapsack layer in single precision (FP32), the final level is a median
-\pn{a.knap.l4.fp32.median}\x and up to \pn{a.knap.l4.fp32.max}\x faster than the tuned CPU code in the
-same precision, and for capacities up to one million the median is \pn{b.knap.l4.fp32.median}\x. Against
-the PyTorch implementation on the same GPU the median speedup is \pn{a.knap.l4pt.fp32.median}\x. The GPU
-is not always the better choice. A single instance with ten items takes \pn{ex.1.10.cpu.fp32}~ms per step
-on the CPU and \pn{ex.1.10.l4.fp32}~ms on the GPU, where launch latency dominates, and Top-k in double precision
-(FP64) is slower than the CPU in \pn{a.topk.l4.fp64.slow}\% of the cases because its rows are narrow and
-the consumer GPU has little FP64 throughput. We report these regimes alongside the speedups.
+In our main benchmark, the final implementation (L4) has a median speedup of
+\pn{a.knap.l4.fp32.median}\x for a single-precision (FP32) training step of the Knapsack layer, over the
+fastest measured CPU run that is at least as precise. The speedup depends strongly on the batch size. It
+is \pn{a.knap.l4.fp32.b32.median}\x at $B=32$, the batch size of the Knapsack experiment of the original
+paper, and \pn{a.knap.l4.fp32.b256.median}\x at $B=256$. For capacities up to one million it is
+\pn{b.knap.l4.fp32.median}\x, mostly due to multi-block execution. The GPU is slower than the CPU for a
+single instance with ten items (\pn{ex.1.10.l4.fp32}\,ms against \pn{ex.1.10.cpu.fp32}\,ms), where
+launch latency dominates, and for most Top-k configurations with fewer than 256 instances.

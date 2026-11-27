@@ -63,9 +63,10 @@ instance and synchronizes with a warp barrier, and several instances share a blo
 configuration depends on the batch size, the row width and the kernel family, so L3 tunes it per shape.
 Before a shape is first used, each candidate (warp groups, or block groups of 64 to 1024 threads) runs on
 a probe with the same batch and width but only enough rows to exceed the L2 cache a few times, and the
-fastest one is kept for that shape and kernel family. Inside a training step the layer uses a fixed rule
-instead of timing: warp groups for rows of at most 128 columns and one block per instance otherwise, so
-that results are reproducible and no tuning happens during training.
+fastest one is kept for that shape and kernel family. All measurements in this paper use these tuned
+launches. For use inside a training loop the layer also offers a fixed rule that needs no timing, warp
+groups for rows of at most 128 columns and one block per instance otherwise. It often picks a different
+launch than the tuner, and we did not measure it separately.
 
 \subsection{L4: Several Blocks per Instance}
 
@@ -73,20 +74,21 @@ With a few instances and wide rows, one block per instance leaves most of the GP
 uses one of the \pn{env.sms} streaming multiprocessors (SMs). L4 lets one instance span several blocks.
 Each sweep becomes one cooperative launch~\cite{nvidia2024cuda}, and the blocks of an instance meet at a
 grid-wide barrier after every row, because column $c-w_i$ of the previous row may belong to another
-block (Figure~\ref{fig:dependency}). The rows then live in global memory, where they mostly stay in
-the L2 cache between consecutive rows. Three details make this safe and reproducible. First, a grid
+block (Figure~\ref{fig:dependency}). The rows then live in global memory, and consecutive rows are
+mostly served by the L2 cache (Section~\ref{sec:counters}). Three details make this safe and reproducible. First, a grid
 barrier requires all blocks of the launch to be resident at once. Before every launch, L4 compares the
 number of blocks with a capacity computed from the occupancy of the kernels and refuses a larger launch
 instead of risking a deadlock. Second, the row sums of the layer and the VJP now span several blocks.
-Each block writes a partial sum, and a small kernel adds the partials in a fixed order, so results are
-bitwise reproducible from run to run without atomics. Third, L4 starts from the decision of L3 for the
+Each block writes a partial sum, and a small kernel adds the partials in a fixed order without atomics,
+so the results of a given launch configuration are bitwise reproducible. Third, L4 starts from the decision of L3 for the
 same shape and switches to a grid launch only if it is at least 10\% faster on the probe. Otherwise it
 runs exactly the L3 launch. For example, a single Knapsack instance with $C=100{,}000$ runs on
 \pn{abl.tiles.fp32} blocks of \pn{abl.tilethreads.fp32} threads in FP32.
-The cost of this level is one grid barrier per row, which bounds the time of a sweep from below when
-the rows are short.
+The price of this level is one grid barrier per row, which we expect to bound the time of a sweep from
+below when the rows are short.
 
 \subsection{Integration and Verification}
+\label{sec:verification}
 
 The kernels are exposed to PyTorch as an autograd function, so the operator can be used as a layer whose
 forward pass runs Algorithms 1 and 2 and whose backward pass runs Algorithm 4. Sampling uses the L0
