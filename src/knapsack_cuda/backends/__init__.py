@@ -58,6 +58,11 @@ def get_backend(
         cls = {"cuda_v2_rows": cuda_v2.CudaV2RowsBackend, "cuda_v2_fused": cuda_v2.CudaV2FusedBackend,
                "cuda_v2": cuda_v2.CudaV2Backend}[name]  # fmt: skip
         return cls(device=device, dtype=dtype, threads=threads, **options)
+    if name == "cuda_v3_emu":
+        # Test-only: the cuda_v3 kernel bodies emulated on the CPU (with an emulated grid capacity).
+        from knapsack_cuda.backends.cuda_v3 import EmulatedCudaV3Backend
+
+        return EmulatedCudaV3Backend(device=device, dtype=dtype, threads=threads, **options)
     if name == "cuda_v2_emu":
         # Test-only: the cuda_v2 kernel bodies emulated on the CPU (tuned over small groups).
         from knapsack_cuda.backends.cuda_v2 import EmulatedCudaV2Backend

@@ -14,6 +14,7 @@ BACKENDS = {
     "cuda_v1_emu": lambda dtype: get_backend("cuda_v1_emu", dtype=dtype, threads=4),
     "cuda_v2_fused_emu": lambda dtype: get_backend("cuda_v2_fused_emu", dtype=dtype, threads=3),
     "cuda_v2_emu": lambda dtype: get_backend("cuda_v2_emu", dtype=dtype),
+    "cuda_v3_emu_grid": lambda dtype: get_backend("cuda_v3_emu", dtype=dtype, launch="grid3x2"),
 }
 
 

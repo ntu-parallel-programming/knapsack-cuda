@@ -55,16 +55,18 @@ class _V2Backend(_ExtensionBackend):
     def _plan_warp_width(self, threads: int, warp: bool) -> int:
         return 32
 
-    def _remember(self, family: str, batch: int, width: int, threads: int, warp: bool) -> None:
+    def _remember(self, family: str, batch: int, width: int, threads: int, warp: bool, tiles: int = 1) -> None:
         self._last_launch = getattr(self, "_last_launch", {})
-        self._last_launch[family] = (batch, width, threads, warp)
+        self._last_launch[family] = (batch, width, threads, warp, tiles)
 
     def describe(self, op: str) -> str:
         family = {"value": "value", "layer": "layer", "vjp": "vjp", "step": "vjp"}.get(op)
         last = getattr(self, "_last_launch", {}).get(family)
         if last is None:
             return ""
-        batch, width, threads, warp = last
+        batch, width, threads, warp, tiles = last
+        if tiles > 1:
+            return f"grid{tiles}x{threads} rows=global"
         rows = 4 if (family == "vjp" and self.fused) else 2
         itemsize = 4 if self.dtype == "float32" else 8
         shared_limit = self._ext_kwargs.get("shared_limit", self.SHARED_LIMIT)
@@ -200,84 +202,114 @@ class _TunedLevel(_FusedLevel):
 
     ``launch`` is "auto" (time the candidates once per shape), "heuristic" (a
     fixed rule, deterministic and never timed) or a forced "warp<t>" / "block<t>".
+    Tuning decisions live in a store shared by every backend of the same scope in
+    the process, so cuda_v3 starts from exactly the decision cuda_v2 made.
     """
 
     level = 3
 
     def _setup_tuning(self, launch: str, timer, candidates, l2_bytes: int, heuristic) -> None:
-        from knapsack_cuda.backends._tuning import LaunchConfig, LaunchTuner
+        from knapsack_cuda.backends._tuning import LaunchConfig
 
         self._mode = launch if launch in ("auto", "heuristic") else "forced"
         self._forced = None
         if self._mode == "forced":
             self._forced = LaunchConfig.parse(launch)
             self._check_launch(self._forced)
-        self._tuner = LaunchTuner(timer)
+        self._timer = timer
+        self._tuner_obj = None
         self._candidates = candidates
         self._heuristic = heuristic
         self._l2_bytes = int(l2_bytes)
 
+    @property
+    def _tuner(self):
+        """Tuner over the shared decision store of this scope (built on first use, after the extension)."""
+        from knapsack_cuda.backends._tuning import LaunchTuner, shared_decisions
+
+        if self._tuner_obj is None:
+            ext_name = getattr(self._ext, "__name__", type(self._ext).__name__)
+            scope = ("v2", ext_name, self.dtype, self._allow_shared, tuple(sorted(self._ext_kwargs.items())),
+                     self._timer)  # fmt: skip
+            self._tuner_obj = LaunchTuner(self._timer, shared_decisions(scope))
+        return self._tuner_obj
+
     def _check_launch(self, cfg) -> None:
         if cfg.threads < 1:
             raise ValueError(f"launch {cfg.label()!r} has no threads")
+        if cfg.tiles > 1:
+            raise ValueError(f"launch {cfg.label()!r}: grid launches (several blocks per instance) need cuda_v3")
 
     @staticmethod
     def _key(family: str, inputs: Inputs, regularizer: str) -> tuple:
         return (family, inputs.constraint, regularizer, int(inputs.theta.shape[0]), int(inputs.capacity) + 1)
 
-    def _launch(self, family: str, inputs: Inputs, regularizer: str, gamma: float) -> tuple[int, bool]:
-        cfg = self._forced
+    def _launch_config(self, family: str, inputs: Inputs, regularizer: str, gamma: float):
+        if self._mode == "forced":
+            return self._forced
         if self._mode == "heuristic":
-            cfg = self._heuristic(int(inputs.capacity) + 1)
-        elif cfg is None:
-            key = self._key(family, inputs, regularizer)
-            if key not in self._tuner.decisions:
-                self._tune(inputs, regularizer, gamma)
-            cfg = self._tuner.decisions[key]
+            return self._heuristic(int(inputs.capacity) + 1)
+        key = self._key(family, inputs, regularizer)
+        if key not in self._tuner.decisions:
+            self._tune(inputs, regularizer, gamma)
+        return self._tuner.decisions[key]
+
+    def _launch(self, family: str, inputs: Inputs, regularizer: str, gamma: float) -> tuple[int, bool]:
+        cfg = self._launch_config(family, inputs, regularizer, gamma)
         return cfg.threads, cfg.warp_groups
 
     def warm_up(self, inputs: Inputs, regularizer: str, gamma: float) -> None:
         if self._mode == "auto" and self._key("value", inputs, regularizer) not in self._tuner.decisions:
             self._tune(inputs, regularizer, gamma)
 
-    def _tune(self, inputs: Inputs, regularizer: str, gamma: float) -> None:
-        """Time every candidate of the three kernel families on a short probe of this shape."""
+    # -- probe runs (cuda_v3 dispatches grid configurations to its own kernels) --
+    def _run_value(self, cfg, probe):
+        return self._ext.value_v2(probe.theta, probe.weights, probe.capacity, probe.gamma, probe.cc, probe.rc,
+                                  cfg.threads, cfg.warp_groups, self._allow_shared, **self._ext_kwargs)  # fmt: skip
+
+    def _run_layer(self, cfg, probe, Q):
+        return self._ext.layer_v2(Q, probe.weights, True, cfg.threads, cfg.warp_groups, self._allow_shared,
+                                  **self._ext_kwargs)  # fmt: skip
+
+    def _run_vjp(self, cfg, probe, Q):
+        return self._ext.vjp_v2(Q, Q.new_empty(0), probe.weights, probe.z, probe.gamma, probe.rc, True, cfg.threads,
+                                cfg.warp_groups, self._allow_shared, **self._ext_kwargs)  # fmt: skip
+
+    def _make_probe(self, inputs: Inputs, regularizer: str, gamma: float):
+        """A short problem with the same batch and width (None when there is nothing to run)."""
+        from types import SimpleNamespace
+
         from knapsack_cuda.backends._tuning import MIN_PROBE_ROWS, probe_rows
 
         batch, n = (int(s) for s in inputs.theta.shape)
-        width = int(inputs.capacity) + 1
-        candidates = self._candidates(width)
-        keys = {f: self._key(f, inputs, regularizer) for f in ("value", "layer", "vjp")}
         if batch == 0 or n == 0:
-            for key in keys.values():
-                self._tuner.decisions[key] = candidates[0]
-            return
+            return None
+        width = int(inputs.capacity) + 1
         itemsize = 4 if self.dtype == "float32" else 8
         # Top-k rows i < k are cheaper (columns above i are -inf), so the probe covers the first k rows.
         at_least = width + MIN_PROBE_ROWS if inputs.constraint == "topk" else 0
         rows = probe_rows(batch, n, width, itemsize, self._l2_bytes, at_least=at_least)
         theta = inputs.theta[:, :rows].contiguous()
-        weights = inputs.weights[:, :rows].contiguous()
-        cc, rc = CONSTRAINT_CODES[inputs.constraint], REGULARIZER_CODES[regularizer]
-        kw, shared = self._ext_kwargs, self._allow_shared
-
-        def value(cfg):
-            return self._ext.value_v2(theta, weights, int(inputs.capacity), float(gamma), cc, rc, cfg.threads,
-                                      cfg.warp_groups, shared, **kw)  # fmt: skip
-
-        best = self._tuner.best(keys["value"], candidates, value)
-        Q = value(best)[1]
-        self._tuner.best(
-            keys["layer"], candidates,
-            lambda cfg: self._ext.layer_v2(Q, weights, True, cfg.threads, cfg.warp_groups, shared, **kw),
+        return SimpleNamespace(
+            theta=theta, weights=inputs.weights[:, :rows].contiguous(), capacity=int(inputs.capacity),
+            gamma=float(gamma), cc=CONSTRAINT_CODES[inputs.constraint], rc=REGULARIZER_CODES[regularizer],
+            z=theta.new_ones(theta.shape),
         )  # fmt: skip
-        z = theta.new_ones(theta.shape)
-        empty = Q.new_empty(0)
-        self._tuner.best(
-            keys["vjp"], candidates,
-            lambda cfg: self._ext.vjp_v2(Q, empty, weights, z, float(gamma), rc, True, cfg.threads, cfg.warp_groups,
-                                         shared, **kw),
-        )  # fmt: skip
+
+    def _tune(self, inputs: Inputs, regularizer: str, gamma: float) -> None:
+        """Time every candidate of the three kernel families on a short probe of this shape."""
+        width = int(inputs.capacity) + 1
+        candidates = self._candidates(width)
+        keys = {f: self._key(f, inputs, regularizer) for f in ("value", "layer", "vjp")}
+        probe = self._make_probe(inputs, regularizer, gamma)
+        if probe is None:
+            for key in keys.values():
+                self._tuner.decisions.setdefault(key, candidates[0])
+            return
+        best = self._tuner.best(keys["value"], candidates, lambda cfg: self._run_value(cfg, probe))
+        Q = self._run_value(best, probe)[1]
+        self._tuner.best(keys["layer"], candidates, lambda cfg: self._run_layer(cfg, probe, Q))
+        self._tuner.best(keys["vjp"], candidates, lambda cfg: self._run_vjp(cfg, probe, Q))
 
 
 def _device_l2_bytes() -> int:
@@ -315,6 +347,7 @@ class CudaV2Backend(_TunedLevel, _GpuV2Backend):
         self._l2_bytes = _device_l2_bytes()
 
     def _check_launch(self, cfg) -> None:
+        super()._check_launch(cfg)
         if cfg.warp_groups and cfg.threads != 32:
             raise ValueError(f"launch {cfg.label()!r}: warp groups have exactly 32 threads (use 'warp32')")
         if not cfg.warp_groups and not (32 <= cfg.threads <= 1024 and cfg.threads % 32 == 0):

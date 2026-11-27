@@ -47,6 +47,8 @@ VARIANTS = [
     ("cuda_v2_fused_emu", "cpu", "float32", 4),
     ("cuda_v2_emu", "cpu", "float64", None),
     ("cuda_v2_emu", "cpu", "float32", 4),
+    ("cuda_v3_emu", "cpu", "float64", None),
+    ("cuda_v3_emu", "cpu", "float32", 4),
 ]
 
 
