@@ -356,3 +356,15 @@ def test_cuda_v3_accepts_valid_launches(launch):
         get_backend("cuda_v3", device="cuda", launch=launch)
     except BackendUnavailable:
         pass  # no GPU here: the launch itself was accepted
+
+
+def test_v3_resolves_the_launch_once_per_op():
+    """Where cuda_v3 runs the cuda_v2 launch, it must not pay for choosing the launch twice."""
+    backend = get_backend("cuda_v3_emu", grid_capacity=1, timer=lambda fn: (fn(), 1.0)[1])
+    p = make_knapsack(4, 6, seed=8)
+    backend.warm_up(backend.prepare(p), "shannon", GAMMA)
+    calls = []
+    original = backend._launch_config
+    backend._launch_config = lambda family, *args: calls.append(family) or original(family, *args)
+    _run(backend, p)
+    assert calls == ["value", "layer", "vjp"]

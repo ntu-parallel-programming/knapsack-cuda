@@ -137,3 +137,12 @@ def test_grid_empty_shapes(emu):
     weights = w(p)[:, :0].contiguous()
     assert emu.layer_v3(q, weights, 2, 3).shape == (2, 0)
     assert emu.vjp_v3(q, weights, torch.zeros(2, 0, dtype=torch.float64), GAMMA, 0, 2, 3).shape == (2, 0)
+
+
+def test_gpu_empty_items_check_runs_on_the_emulator():
+    """The body of the GPU n = 0 test, run here so its own construction is checked without a GPU."""
+    from test_cuda_v3_gpu import check_empty_items
+
+    from knapsack_cuda.backends import get_backend
+
+    check_empty_items(get_backend("cuda_v3_emu", launch="grid2x2"))

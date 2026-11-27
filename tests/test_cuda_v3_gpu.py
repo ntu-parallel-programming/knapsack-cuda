@@ -7,6 +7,8 @@ kernel. Results are compared with numba_opt in FP64.
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -70,12 +72,17 @@ def test_gpu_forced_grid_matches_numba_opt(dtype, batch, width, threads, which):
     assert backend.describe("vjp") == f"grid{tiles}x{threads} rows=global"
 
 
-def test_gpu_grid_empty_items():
-    backend = backend_or_skip(launch="grid2x256")
+def check_empty_items(backend):
+    """n = 0 through a grid launch: empty y and VJP (also run on the emulator by test_cuda_v3_emulation)."""
     p = make_large_capacity(batch=2, n=1, capacity=999, seed=3)
-    p = type(p)(theta=p.theta[:, :0], weights=p.weights[:, :0], capacity=p.capacity, constraint=p.constraint)
+    p = dataclasses.replace(p, theta=p.theta[:, :0], weights=p.weights[:, :0])
     state = backend.layer(backend.value(backend.prepare(p), "shannon", GAMMA))
     assert backend.to_numpy(state.y).shape == (2, 0)
+    assert backend.to_numpy(backend.vjp(state, backend.to_device(np.zeros((2, 0))))).shape == (2, 0)
+
+
+def test_gpu_grid_empty_items():
+    check_empty_items(backend_or_skip(launch="grid2x256"))
 
 
 def test_gpu_grid_is_deterministic():

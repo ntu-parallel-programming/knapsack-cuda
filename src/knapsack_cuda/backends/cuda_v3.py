@@ -35,6 +35,7 @@ class _GridLevel(_TunedLevel):
         self._grid_threads = tuple(grid_threads)
         self._grid_heuristic = heuristic
         self._grid_decisions: dict[tuple, object] = {}
+        self._resolved: dict[str, object] = {}  # launch chosen by value/layer/vjp, consumed by _launch
 
     def _check_launch(self, cfg) -> None:
         if cfg.tiles > 1:
@@ -65,6 +66,19 @@ class _GridLevel(_TunedLevel):
         if cfg.tiles > 1:
             self._check_capacity(cfg, batch)
         return cfg
+
+    def _launch(self, family: str, inputs: Inputs, regularizer: str, gamma: float) -> tuple[int, bool]:
+        # The launch was already chosen by value/layer/vjp below: do not choose it twice per op.
+        cfg = self._resolved.pop(family, None) or self._launch_config(family, inputs, regularizer, gamma)
+        return cfg.threads, cfg.warp_groups
+
+    def _fallback(self, family: str, cfg, call):
+        """Run the inherited cuda_v2 path with the launch already chosen."""
+        self._resolved[family] = cfg
+        try:
+            return call()
+        finally:
+            self._resolved.pop(family, None)
 
     def warm_up(self, inputs: Inputs, regularizer: str, gamma: float) -> None:
         if self._mode == "auto" and self._key("value", inputs, regularizer) not in self._grid_decisions:
@@ -124,7 +138,7 @@ class _GridLevel(_TunedLevel):
         validate(inputs.constraint, regularizer)
         cfg = self._launch_config("value", inputs, regularizer, gamma)
         if cfg.tiles == 1:
-            return super().value(inputs, regularizer, gamma)
+            return self._fallback("value", cfg, lambda: super(_GridLevel, self).value(inputs, regularizer, gamma))
         self._remember("value", inputs.theta.shape[0], int(inputs.capacity) + 1, cfg.threads, False, cfg.tiles)
         v_final, Q = self._ext.value_v3(
             inputs.theta.contiguous(), inputs.weights.contiguous(), int(inputs.capacity), float(gamma),
@@ -136,7 +150,7 @@ class _GridLevel(_TunedLevel):
     def layer(self, state: DPState) -> DPState:
         cfg = self._launch_config("layer", state.inputs, state.regularizer, state.gamma)
         if cfg.tiles == 1:
-            return super().layer(state)
+            return self._fallback("layer", cfg, lambda: super(_GridLevel, self).layer(state))
         self._remember("layer", state.Q.shape[0], state.Q.shape[2], cfg.threads, False, cfg.tiles)
         y = self._ext.layer_v3(state.Q, state.inputs.weights.contiguous(), cfg.threads, cfg.tiles, **self._v3_kwargs())
         return state.with_layer(y, None)
@@ -144,7 +158,7 @@ class _GridLevel(_TunedLevel):
     def vjp(self, state: DPState, z):
         cfg = self._launch_config("vjp", state.inputs, state.regularizer, state.gamma)
         if cfg.tiles == 1:
-            return super().vjp(state, z)
+            return self._fallback("vjp", cfg, lambda: super(_GridLevel, self).vjp(state, z))
         self._remember("vjp", state.Q.shape[0], state.Q.shape[2], cfg.threads, False, cfg.tiles)
         z = z.to(dtype=self._dtype, device=self._device).contiguous()
         return self._ext.vjp_v3(
