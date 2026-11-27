@@ -382,12 +382,14 @@ def paper_numbers(
             nums.put(f"prof.1024.{name}.gbps", fmt_ms(prof(backend, "float32", 1024, 250, "dram_gbps")), f"{backend} FP32 B=1024 n=250 achieved DRAM GB/s")
             nums.put(f"prof.1024.{name}.dram", fmt_pct(prof(backend, "float32", 1024, 250, "dram_pct")), f"{backend} FP32 B=1024 n=250 DRAM throughput % of peak")
             nums.put(f"prof.1024.{name}.gb", fmt_x(prof(backend, "float32", 1024, 250, "dram_bytes") / 1e9), f"{backend} FP32 B=1024 n=250 DRAM GB per step")
-        fp64 = summary[(summary["dtype"] == "float64") & (summary["batch"] >= 32)]
-        nums.put("prof.fp64.sm.min", fmt_pct(fp64["sm_pct"].min()), "SM throughput % of FP64 configurations with B >= 32, min")
+        # Shapes with at least 256 instances fill all SMs, so their SM throughput reflects the kernels and not idle SMs.
+        fp64 = summary[(summary["dtype"] == "float64") & (summary["batch"] >= 256)]
+        nums.put("prof.fp64.sm.min", fmt_pct(fp64["sm_pct"].min()), "SM throughput % of FP64 configurations with B >= 256, min")
         nums.put("prof.fp64.sm.max", fmt_pct(fp64["sm_pct"].max()), "same, max")
         nums.put("prof.fp64.dram.max", fmt_pct(fp64["dram_pct"].max()), "DRAM throughput % of those configurations, max")
-        fp32 = summary[(summary["dtype"] == "float32") & (summary["batch"] >= 32)]
-        nums.put("prof.fp32.sm.max", fmt_pct(fp32["sm_pct"].max()), "SM throughput % of FP32 configurations with B >= 32, max")
+        fp32 = summary[(summary["dtype"] == "float32") & (summary["batch"] >= 256)]
+        nums.put("prof.fp32.sm.max", fmt_pct(fp32["sm_pct"].max()), "SM throughput % of FP32 configurations with B >= 256, max")
+        nums.put("prof.fp32.sm.min", fmt_pct(fp32["sm_pct"].min()), "same, min")
         for backend in ("cuda_v2", "cuda_v3"):
             name = LEVELS[backend].lower()
             for column, label in (("sm_pct", "sm"), ("dram_pct", "dram"), ("dram_gbps", "gbps")):
@@ -475,27 +477,27 @@ def table_platform(nums: Numbers) -> str:
         ("Profiler", f"Nsight Compute {v['env.ncu']}"),
     ]  # fmt: skip
     body = "\n".join(f"    {a} & {b} \\\\" for a, b in rows)
-    return f"\\begin{{tabular}}{{@{{}}lp{{0.72\\columnwidth}}@{{}}}}\n    \\toprule\n{body}\n    \\bottomrule\n\\end{{tabular}}\n"
+    return f"\\begin{{tabularx}}{{\\columnwidth}}{{@{{}}lX@{{}}}}\n    \\toprule\n{body}\n    \\bottomrule\n\\end{{tabularx}}\n"
 
 
 def table_summary(nums: Numbers) -> str:
     v = {k: val for k, (val, _) in nums.items()}
-    labels = {"a.knap": "A, Knapsack", "a.topk": "A, Top-k", "b.knap": "B, Knapsack"}
+    labels = {"a.knap": "Knapsack A", "a.topk": "Top-k A", "b.knap": "Knapsack B"}
     lines = []
     for key, _suite, _c in WORKLOADS:
         for p in ("fp32", "fp64"):
             get = lambda s, k=key, p=p: v.get(f"{k}.l4.{p}.{s}", "n/a")  # noqa: E731
             pt = v.get(f"{key}.l4pt.{p}.median", "n/a")
             label = labels[key] if p == "fp32" else ""
-            lines.append(f"    {label} & {p.upper()} & {get('cases')} & {get('median')} & {get('max')} & {get('slow')} & {pt} \\\\")
+            lines.append(f"    {label} & {p.upper()} & {get('cases')} & {get('median')} & {get('max')} & {get('slow')}\\% & {pt} \\\\")
         if key != WORKLOADS[-1][0]:
             lines.append("    \\midrule")
     body = "\n".join(lines)
     return (
         "\\begin{tabular}{@{}llrrrrr@{}}\n    \\toprule\n"
-        "    & & & \\multicolumn{3}{c}{L4 over Numba-Opt} & L4 over \\\\\n"
+        "    & & & \\multicolumn{3}{c}{Over Numba-Opt} & Over \\\\\n"
         "    \\cmidrule(lr){4-6}\n"
-        "    Suite & Prec. & Cases & Median & Max & Slower (\\%) & PyTorch \\\\\n    \\midrule\n"
+        "    Workload & Prec. & $N$ & Median & Max & Slower & PyTorch \\\\\n    \\midrule\n"
         f"{body}\n    \\bottomrule\n\\end{{tabular}}\n"
     )
 
@@ -533,13 +535,15 @@ def table_accuracy(nums: Numbers) -> str:
     v = {k: val for k, (val, _) in nums.items()}
     lines = []
     for reg in ("shannon", "gini", "tsallis"):
-        cells = [v.get(f"acc.{reg}.{p}.{q}", "n/a") for p in ("fp32", "fp64") for q in ("value", "y", "vjp")]
-        lines.append(f"    {reg.capitalize()} & " + " & ".join(cells) + " \\\\")
+        for p in ("fp32", "fp64"):
+            cells = [v.get(f"acc.{reg}.{p}.{q}", "n/a") for q in ("value", "y", "vjp")]
+            label = reg.capitalize() if p == "fp32" else ""
+            lines.append(f"    {label} & {p.upper()} & " + " & ".join(cells) + " \\\\")
+        if reg != "tsallis":
+            lines.append("    \\midrule")
     return (
-        "\\begin{tabular}{@{}lrrrrrr@{}}\n    \\toprule\n"
-        "    & \\multicolumn{3}{c}{FP32} & \\multicolumn{3}{c}{FP64} \\\\\n"
-        "    \\cmidrule(lr){2-4} \\cmidrule(l){5-7}\n"
-        "    Regularizer & Value & $y$ & VJP & Value & $y$ & VJP \\\\\n    \\midrule\n"
+        "\\begin{tabular}{@{}llrrr@{}}\n    \\toprule\n"
+        "    Regularizer & Prec. & Value & $y$ & VJP \\\\\n    \\midrule\n"
         + "\n".join(lines)
         + "\n    \\bottomrule\n\\end{tabular}\n"
     )

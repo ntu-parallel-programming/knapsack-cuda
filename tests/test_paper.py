@@ -79,7 +79,7 @@ def test_tables_are_tabulars(data):
     nums = paper.paper_numbers(df, envs["rtx4090"], profile, PROFILE_ENV, "rtx4090")
     for text in (paper.table_platform(nums), paper.table_summary(nums), paper.table_ablation(df, "rtx4090"),
                  paper.table_accuracy(nums)):  # fmt: skip
-        assert text.startswith("\\begin{tabular}") and text.rstrip().endswith("\\end{tabular}")
+        assert text.startswith("\\begin{tabular") and text.rstrip().endswith(("\\end{tabular}", "\\end{tabularx}"))
         assert ";" not in text and "--" not in text
         assert "nan" not in text
     assert "nvcc 12.6 (V12.6.85)" in paper.table_platform(nums)
