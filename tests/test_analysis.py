@@ -203,7 +203,8 @@ def test_backend_colours_do_not_depend_on_call_order():
     second = {name: plots.backend_color(name) for name in ("zz_new_a", "zz_new_b")}
     assert first == second
     assert plots.backend_color("cuda_v1") == "#84b9f3"
-    assert plots.backend_color("cuda_v2") == "#1b64be"
+    assert plots.backend_color("cuda_v2") == "#338ced"
+    assert plots.backend_color("cuda_v3") == "#1757ac"
     assert plots.backend_color("numba_opt") == "#f47230"
     assert plots.backend_color("torch_naive") == "#00b894"
     assert plots.backend_color("numba_ref") == "#f2a600"
@@ -224,7 +225,7 @@ def test_summary_table_with_custom_baseline(loaded):
 # Ablation of the CUDA optimisation ladder
 # ---------------------------------------------------------------------------
 
-ABLATION_LEVELS = ["cuda_v1", "cuda_v2_rows", "cuda_v2_fused", "cuda_v2"]
+ABLATION_LEVELS = ["cuda_v1", "cuda_v2_rows", "cuda_v2_fused", "cuda_v2", "cuda_v3"]
 
 
 def synthetic_ablation_df(times: dict, peaks: dict | None = None, op="step", dtype="float32") -> pd.DataFrame:
@@ -260,22 +261,27 @@ def test_ablation_table_needs_the_baseline():
     assert ablation_table(df, "gpu").empty
 
 
-def _bar_heights(fig) -> list[float]:
-    return [round(p.get_height(), 9) for p in fig.axes[0].patches]
+def _panels(fig) -> list:
+    return [ax for ax in fig.axes if ax.patches]
 
 
 def test_fig_ablation_bars():
-    fig = plots.fig_ablation(synthetic_ablation_df(TIMES), "gpu")
+    fig = plots.fig_ablation(synthetic_ablation_df({**TIMES, "cuda_v3": 1.0}), "gpu")
     assert isinstance(fig, Figure)
-    assert sorted(_bar_heights(fig)) == sorted([2.0, 2.5, 5.0] * 2)
+    panels = _panels(fig)
+    assert len(panels) == 2  # one panel per shape
+    for ax in panels:
+        assert [round(p.get_height(), 9) for p in ax.patches] == [2.0, 2.5, 5.0, 10.0]
+        assert [t.get_text() for t in ax.get_xticklabels()] == [plots.LEVEL_TICKS[b] for b in ABLATION_LEVELS[1:]]
     plots.plt.close(fig)
 
 
 def test_fig_ablation_memory_bars():
-    peaks = {"cuda_v1": 5e9, "cuda_v2_rows": 4e9, "cuda_v2_fused": 2e9, "cuda_v2": 2e9}
-    fig = plots.fig_ablation_memory(synthetic_ablation_df(TIMES, peaks), "gpu")
+    peaks = {"cuda_v1": 5e9, "cuda_v2_rows": 4e9, "cuda_v2_fused": 2e9, "cuda_v2": 2e9, "cuda_v3": 2e9}
+    fig = plots.fig_ablation_memory(synthetic_ablation_df({**TIMES, "cuda_v3": 1.0}, peaks), "gpu")
     assert isinstance(fig, Figure)
-    assert sorted(_bar_heights(fig)) == sorted([0.8, 0.4, 0.4] * 2)
+    for ax in _panels(fig):
+        assert [round(p.get_height(), 9) for p in ax.patches] == [0.8, 0.4, 0.4, 0.4]
     plots.plt.close(fig)
 
 
