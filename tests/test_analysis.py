@@ -247,10 +247,12 @@ TIMES = {"cuda_v1": 10.0, "cuda_v2_rows": 5.0, "cuda_v2_fused": 4.0, "cuda_v2": 
 
 
 def test_ablation_table_speedups():
-    table = ablation_table(synthetic_ablation_df(TIMES), "gpu")
-    assert list(table.columns) == ABLATION_LEVELS[1:]
-    assert table.loc["Knapsack B=256 n=100 C=275"].tolist() == [2.0, 2.5, 5.0]
-    assert table.loc["Top-k B=4096 n=100 k=10"].tolist() == [2.0, 2.5, 5.0]
+    from knapsack_cuda.backends import CUDA_BACKENDS
+
+    table = ablation_table(synthetic_ablation_df({**TIMES, "cuda_v3": 1.0}), "gpu")
+    assert list(table.columns) == list(CUDA_BACKENDS[1:])
+    assert table.loc["Knapsack B=256 n=100 C=275"].tolist() == [2.0, 2.5, 5.0, 10.0]
+    assert table.loc["Top-k B=4096 n=100 k=10"].tolist() == [2.0, 2.5, 5.0, 10.0]
 
 
 def test_ablation_table_needs_the_baseline():
