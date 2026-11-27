@@ -253,9 +253,16 @@ def gpu_name_and_driver() -> tuple[str | None, str | None]:
 
 
 def _tool_errors(output: str) -> str:
-    errors = [line.strip() for line in output.splitlines() if "==ERROR==" in line or "Error" in line]
-    lines = errors or [line.strip() for line in output.splitlines() if line.strip()]
-    return " ".join(lines[-3:])[:500] or "no output"
+    """The profiled program's exception (last line of its traceback) and ncu's error lines."""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    exception = [
+        line
+        for line in lines
+        if not line.startswith("==") and re.match(r"^[\w.]+(Error|Exception|Unavailable)\b", line)
+    ]
+    errors = [line for line in lines if "==ERROR==" in line]
+    picked = exception[-1:] + errors[-2:] or lines[-3:]
+    return " ".join(picked)[:500] or "no output"
 
 
 def _run(cmd: list[str], timeout_s: float) -> tuple[int | None, str, str]:

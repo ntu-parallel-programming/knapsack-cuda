@@ -546,3 +546,18 @@ def test_profile_summary_weights_l2_hit_rate_by_sectors():
         ]
     )  # fmt: skip
     assert profile_summary(frame).iloc[0]["l2_hit_pct"] == pytest.approx(30.0)
+
+
+def test_error_text_keeps_the_programs_exception():
+    output = "\n".join(
+        [
+            "Traceback (most recent call last):",
+            '  File "x.py", line 1, in <module>',
+            "knapsack_cuda.backends.base.BackendUnavailable: CUDA requested but torch.cuda.is_available() is False",
+            "==ERROR== The application returned an error code (1).",
+            "==WARNING== No kernels were profiled.",
+        ]
+    )
+    text = profiling._tool_errors(output)
+    assert text.startswith("knapsack_cuda.backends.base.BackendUnavailable: CUDA requested")
+    assert text.endswith("==ERROR== The application returned an error code (1).")
