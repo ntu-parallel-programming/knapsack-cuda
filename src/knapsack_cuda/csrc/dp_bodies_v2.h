@@ -9,6 +9,8 @@
 //   void    ctx.sync();       // group barrier (__syncthreads or __syncwarp)
 //   int     ctx.lane(), ctx.warp(), ctx.nwarps();
 //   T       ctx.shfl_down(T v, int offset);  // lane + offset of this warp
+//   int     ctx.block_tid(), ctx.tile();     // thread in its block, block in the group
+//   int     ctx.tiles;  void* ctx.partials;  // grid groups: blocks per group, row partials
 // Row buffers are passed in as a pointer (shared memory or global scratch);
 // a body never knows which.
 #pragma once
@@ -50,6 +52,33 @@ KC_D T row_sum_collect(const Ctx& ctx, const T* slots, int64_t parity) {
   const int64_t base = (parity & 1) * ctx.nwarps();
   for (int w = 0; w < ctx.nwarps(); ++w) {
     total += slots[base + w];
+  }
+  return total;
+}
+
+// The row sum of one item, after the row barrier. A block (or warp) group
+// writes the total of its slots straight to out[index]. In a grid group the
+// slots are per block: each block writes its partial to
+// partials[index * tiles + tile], and sum_partials adds them up afterwards in a
+// fixed order, so the result never depends on timing.
+template <class Ctx, class T>
+KC_D void row_sum_emit(const Ctx& ctx, const T* slots, int64_t parity, T* out, int64_t index) {
+  if (ctx.block_tid() == 0) {
+    const T total = row_sum_collect(ctx, slots, parity);
+    if (ctx.partials == nullptr) {
+      out[index] = total;
+    } else {
+      static_cast<T*>(ctx.partials)[index * ctx.tiles + ctx.tile()] = total;
+    }
+  }
+}
+
+// Sum of the `tiles` block partials of entry k, in increasing block order.
+template <class T>
+KC_HD T sum_partials(const T* partials, int tiles, int64_t k) {
+  T total = T(0);
+  for (int t = 0; t < tiles; ++t) {
+    total += partials[k * tiles + t];
   }
   return total;
 }
@@ -147,9 +176,7 @@ KC_D void layer_rows_body(const Ctx& ctx, const T* Q, const int64_t* weights, in
     }
     if constexpr (kFuse) row_sum_post(ctx, partial, slots, i);
     ctx.sync();
-    if constexpr (kFuse) {
-      if (ctx.tid == 0) y[b * n + i] = row_sum_collect(ctx, slots, i);
-    }
+    if constexpr (kFuse) row_sum_emit(ctx, slots, i, y, b * n + i);
   }
 }
 
@@ -264,7 +291,7 @@ KC_D void vjp_back_fused_body(const Ctx& ctx, const T* Q, const T* Vd, const int
     }
     row_sum_post(ctx, partial, slots, i);
     ctx.sync();
-    if (ctx.tid == 0) out[b * n + i] = row_sum_collect(ctx, slots, i);
+    row_sum_emit(ctx, slots, i, out, b * n + i);
   }
 }
 
