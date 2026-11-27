@@ -54,25 +54,37 @@ void divergent_sync_v2(int64_t threads, const std::string& schedule) {
   });
 }
 
-// Per-row totals of values[r, tid] through row_sum_post / row_sum_collect,
-// with one group barrier per row, exactly as the fused kernels use them.
-at::Tensor warp_sum_probe(at::Tensor values, int64_t warp_width, const std::string& schedule) {
+// Per-row totals of values[r, tid] through row_sum_post / row_sum_emit, with
+// one group barrier per row, exactly as the fused kernels use them. With
+// block_threads > 0 the group is split into blocks: per-block slots, per-block
+// partials, then sum_partials.
+at::Tensor warp_sum_probe(at::Tensor values, int64_t warp_width, const std::string& schedule, int64_t block_threads) {
   TORCH_CHECK(values.dim() == 2 && values.scalar_type() == at::kDouble && values.is_contiguous(),
               "values must be a contiguous float64 (rows, threads) tensor");
   const int64_t rows = values.size(0);
   const int threads = static_cast<int>(values.size(1));
-  const int nwarps = (threads + static_cast<int>(warp_width) - 1) / static_cast<int>(warp_width);
-  std::vector<double> slots(static_cast<size_t>(2 * nwarps), kNaN);
-  auto out = at::empty({rows}, at::kDouble);
+  const int block = block_threads > 0 ? static_cast<int>(block_threads) : threads;
+  const int tiles = threads / std::max(block, 1);
+  const int nwarps = (block + static_cast<int>(warp_width) - 1) / static_cast<int>(warp_width);
+  std::vector<double> slots(static_cast<size_t>(tiles * 2 * nwarps), kNaN);
+  std::vector<double> partials(static_cast<size_t>(rows * std::max(tiles, 1)), kNaN);
+  auto out = at::full({rows}, kNaN, at::kDouble);
   const double* v = values.data_ptr<double>();
   double* o = out.data_ptr<double>();
-  launch_groups(1, threads, static_cast<int>(warp_width), parse_schedule(schedule), [&](const EmuGroupCtx& ctx) {
-    for (int64_t r = 0; r < rows; ++r) {
-      kc::row_sum_post(ctx, v[r * threads + ctx.tid], slots.data(), r);
-      ctx.sync();
-      if (ctx.tid == 0) o[r] = kc::row_sum_collect(ctx, slots.data(), r);
-    }
-  });
+  launch_groups(
+      1, threads, static_cast<int>(warp_width), parse_schedule(schedule),
+      [&](const EmuGroupCtx& ctx) {
+        double* mine = slots.data() + ctx.tile() * 2 * nwarps;
+        for (int64_t r = 0; r < rows; ++r) {
+          kc::row_sum_post(ctx, v[r * threads + ctx.tid], mine, r);
+          ctx.sync();
+          kc::row_sum_emit(ctx, static_cast<const double*>(mine), r, o, r);
+        }
+      },
+      kDefaultTimeout, static_cast<int>(block_threads), block_threads > 0 ? partials.data() : nullptr);
+  if (block_threads > 0) {
+    for (int64_t r = 0; r < rows; ++r) o[r] = kc::sum_partials(partials.data(), tiles, r);
+  }
   return out;
 }
 
@@ -298,7 +310,8 @@ void register_v2(pybind11::module& m) {
         pybind11::arg("shared_limit") = kEmuSharedLimit, pybind11::arg("schedule") = "reverse");
   m.def("_race_probe", &race_probe, "Pascal recurrence on ping-pong rows (scheduler test)");
   m.def("_divergent_sync_v2", &divergent_sync_v2, "only thread 0 reaches the barrier (scheduler test)");
-  m.def("_warp_sum_probe", &warp_sum_probe, "deferred per-row sums (reduction test)");
+  m.def("_warp_sum_probe", &warp_sum_probe, "deferred per-row sums (reduction test)", pybind11::arg("values"),
+        pybind11::arg("warp_width"), pybind11::arg("schedule"), pybind11::arg("block_threads") = 0);
 }
 
 }  // namespace kc_emu

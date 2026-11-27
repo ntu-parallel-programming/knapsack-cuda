@@ -11,6 +11,7 @@ when the real tables do not.
 from __future__ import annotations
 
 import math
+import re
 import statistics
 import time
 from collections.abc import Callable, Sequence
@@ -22,24 +23,43 @@ WARP_GROUP_MAX_WIDTH = 128
 MIN_PROBE_ROWS = 16
 PROBE_L2_MULTIPLE = 4
 DEFAULT_L2_BYTES = 72 << 20  # RTX 4090
+# cuda_v3 multi-block (grid) launches.
+GRID_THREADS = (256, 1024)
+GRID_MIN_WIDTH = 8192  # fixed rule: rows at least this wide
+GRID_COLUMNS_PER_BLOCK = 4096  # fixed rule: about 4 columns per thread of a 1024-thread block
+GRID_SWITCH_MARGIN = 0.10  # a grid launch must be at least 10% faster than the cuda_v2 choice
 
 
 @dataclass(frozen=True)
 class LaunchConfig:
-    """Threads per instance, and whether instances are packed as one warp each."""
+    """Threads per block, whether instances are packed as one warp each, and blocks per instance.
+
+    ``tiles > 1`` is a cuda_v3 grid launch: one instance spans ``tiles`` blocks.
+    """
 
     threads: int
     warp_groups: bool
+    tiles: int = 1
 
     def label(self) -> str:
+        if self.tiles > 1:
+            return f"grid{self.tiles}x{self.threads}"
         return f"warp{self.threads}" if self.warp_groups else f"block{self.threads}"
 
     @classmethod
     def parse(cls, text: str) -> LaunchConfig:
+        grid = re.fullmatch(r"grid(\d+)x(\d+)", text)
+        if grid:
+            tiles, threads = int(grid.group(1)), int(grid.group(2))
+            if tiles < 2:
+                raise ValueError(f"launch {text!r}: a grid launch needs at least 2 blocks per instance")
+            return cls(threads, False, tiles)
         for prefix, warp in (("warp", True), ("block", False)):
             if text.startswith(prefix) and text[len(prefix) :].isdigit():
                 return cls(int(text[len(prefix) :]), warp)
-        raise ValueError(f"unknown launch {text!r}; expected 'auto', 'warp32' or 'block<threads>'")
+        raise ValueError(
+            f"unknown launch {text!r}; expected 'auto', 'heuristic', 'warp32', 'block<threads>' or 'grid<tiles>x<threads>'"
+        )
 
 
 def next_pow2(x: int) -> int:
@@ -59,6 +79,47 @@ def heuristic_config(width: int) -> LaunchConfig:
     return LaunchConfig(min(BLOCK_SIZES[-1], max(BLOCK_SIZES[0], next_pow2(width))), False)
 
 
+def grid_candidates(
+    batch: int, width: int, capacity: Callable[[int], int], threads_options: Sequence[int] = GRID_THREADS
+) -> list[LaunchConfig]:
+    """Grid launches worth timing: as many blocks per instance as can be resident, at most one per ``threads`` columns."""
+    out = []
+    for threads in threads_options:
+        tiles = min(capacity(threads) // max(batch, 1), math.ceil(width / threads))
+        if tiles >= 2:
+            out.append(LaunchConfig(threads, False, tiles))
+    return out
+
+
+def grid_heuristic(
+    batch: int,
+    width: int,
+    capacity: Callable[[int], int],
+    *,
+    threads: int = 1024,
+    min_width: int = GRID_MIN_WIDTH,
+    columns_per_block: int = GRID_COLUMNS_PER_BLOCK,
+) -> LaunchConfig | None:
+    """Fixed rule: a grid launch for wide rows when at least two blocks per instance can be resident."""
+    per_instance = capacity(threads) // max(batch, 1)
+    if width < min_width or per_instance < 2:
+        return None
+    return LaunchConfig(threads, False, min(per_instance, math.ceil(width / columns_per_block)))
+
+
+_SHARED_DECISIONS: dict[tuple, tuple[object, dict]] = {}
+
+
+def shared_decisions(scope: tuple, owner: object) -> dict:
+    """Decisions shared by every tuner of the same scope and ``owner`` (the timer) in this process.
+
+    cuda_v2 and cuda_v3 with the same timer share one store. The owner is keyed
+    by identity, so any callable works (also one that cannot be hashed), and the
+    store keeps it alive so its id is never reused by another object.
+    """
+    return _SHARED_DECISIONS.setdefault((*scope, id(owner)), (owner, {}))[1]
+
+
 def probe_rows(batch: int, n: int, width: int, itemsize: int, l2_bytes: int, *, at_least: int = 0) -> int:
     """Rows of the tuning probe: enough to overflow the L2 cache a few times (and ``at_least``), at most n."""
     per_row = max(1, batch * width * itemsize)
@@ -68,9 +129,9 @@ def probe_rows(batch: int, n: int, width: int, itemsize: int, l2_bytes: int, *, 
 class LaunchTuner:
     """Fastest candidate per shape key, cached. Ties keep the earlier candidate."""
 
-    def __init__(self, timer: Callable[[Callable[[], object]], float]) -> None:
+    def __init__(self, timer: Callable[[Callable[[], object]], float], decisions: dict | None = None) -> None:
         self.timer = timer
-        self.decisions: dict[tuple, LaunchConfig] = {}
+        self.decisions: dict[tuple, LaunchConfig] = {} if decisions is None else decisions
 
     def best(self, key: tuple, candidates: Sequence[LaunchConfig], run: Callable[[LaunchConfig], object]) -> LaunchConfig:
         if key not in self.decisions:

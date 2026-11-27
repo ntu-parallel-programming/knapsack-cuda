@@ -13,9 +13,9 @@ from knapsack_cuda.backends.base import (
 )
 
 # Our CUDA kernels in ablation-ladder order: each level adds one optimisation.
-CUDA_BACKENDS = ("cuda_v1", "cuda_v2_rows", "cuda_v2_fused", "cuda_v2")
+CUDA_BACKENDS = ("cuda_v1", "cuda_v2_rows", "cuda_v2_fused", "cuda_v2", "cuda_v3")
 # The CUDA kernels of the main suites (the intermediate levels run in the ablation suite only).
-MAIN_CUDA_BACKENDS = ("cuda_v1", "cuda_v2")
+MAIN_CUDA_BACKENDS = ("cuda_v1", "cuda_v2", "cuda_v3")
 # The reference implementations.
 BASELINE_BACKENDS = ("numba_ref", "numba_opt", "torch_naive")
 BACKEND_NAMES = (*BASELINE_BACKENDS, *CUDA_BACKENDS)
@@ -58,6 +58,15 @@ def get_backend(
         cls = {"cuda_v2_rows": cuda_v2.CudaV2RowsBackend, "cuda_v2_fused": cuda_v2.CudaV2FusedBackend,
                "cuda_v2": cuda_v2.CudaV2Backend}[name]  # fmt: skip
         return cls(device=device, dtype=dtype, threads=threads, **options)
+    if name == "cuda_v3":
+        from knapsack_cuda.backends.cuda_v3 import CudaV3Backend
+
+        return CudaV3Backend(device=device, dtype=dtype, threads=threads, **options)
+    if name == "cuda_v3_emu":
+        # Test-only: the cuda_v3 kernel bodies emulated on the CPU (with an emulated grid capacity).
+        from knapsack_cuda.backends.cuda_v3 import EmulatedCudaV3Backend
+
+        return EmulatedCudaV3Backend(device=device, dtype=dtype, threads=threads, **options)
     if name == "cuda_v2_emu":
         # Test-only: the cuda_v2 kernel bodies emulated on the CPU (tuned over small groups).
         from knapsack_cuda.backends.cuda_v2 import EmulatedCudaV2Backend

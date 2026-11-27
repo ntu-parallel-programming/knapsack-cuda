@@ -7,8 +7,16 @@ import pytest
 
 from knapsack_cuda.backends import get_backend
 from knapsack_cuda.backends import BackendUnavailable
-from knapsack_cuda.backends._tuning import LaunchConfig, LaunchTuner, cuda_candidates, heuristic_config, probe_rows
-from knapsack_cuda.problems import make_knapsack, make_topk
+from knapsack_cuda.backends._tuning import (
+    LaunchConfig,
+    LaunchTuner,
+    cuda_candidates,
+    grid_candidates,
+    grid_heuristic,
+    heuristic_config,
+    probe_rows,
+)
+from knapsack_cuda.problems import make_knapsack, make_large_capacity, make_topk
 
 GAMMA = 5.0
 
@@ -186,3 +194,196 @@ def test_topk_probe_covers_k():
     p = make_topk(batch=3, n=40, seed=1, k=30)
     backend.warm_up(backend.prepare(p), "shannon", GAMMA)
     assert seen and min(seen) >= 30
+
+
+# ---------------------------------------------------------------------------
+# cuda_v3: multi-block (grid) launches
+# ---------------------------------------------------------------------------
+
+CAPACITY = {256: 384, 1024: 128}.__getitem__
+
+
+def test_grid_candidates():
+    assert [c.label() for c in grid_candidates(1, 100_001, CAPACITY)] == ["grid384x256", "grid98x1024"]
+    assert [c.label() for c in grid_candidates(8, 30_001, CAPACITY)] == ["grid48x256", "grid16x1024"]
+    assert grid_candidates(256, 276, CAPACITY) == []
+    assert grid_candidates(4, 300, CAPACITY) == [LaunchConfig(256, False, tiles=2)]
+    assert grid_candidates(1, 100_001, lambda threads: 0) == []
+
+
+def test_grid_heuristic():
+    assert grid_heuristic(1, 100_001, CAPACITY) == LaunchConfig(1024, False, tiles=25)
+    assert grid_heuristic(8, 30_001, CAPACITY) == LaunchConfig(1024, False, tiles=8)
+    assert grid_heuristic(8, 8_000, CAPACITY) is None
+    assert grid_heuristic(128, 100_001, CAPACITY) is None
+
+
+def test_grid_label_round_trip():
+    assert LaunchConfig.parse("grid16x1024") == LaunchConfig(1024, False, tiles=16)
+    assert LaunchConfig(1024, False, tiles=16).label() == "grid16x1024"
+    with pytest.raises(ValueError, match="launch"):
+        LaunchConfig.parse("grid1x256")
+
+
+class CostedExt:
+    """Wraps the emulation module: each timed call costs cost(threads, warp_groups, tiles)."""
+
+    def __init__(self, real, cost):
+        self.real, self.cost, self.last = real, cost, None
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+    def _record(self, threads, warp, tiles):
+        self.last = (threads, warp, tiles)
+
+    def value_v2(self, *args, **kwargs):
+        self._record(args[6], args[7], 1)
+        return self.real.value_v2(*args, **kwargs)
+
+    def layer_v2(self, *args, **kwargs):
+        self._record(args[3], args[4], 1)
+        return self.real.layer_v2(*args, **kwargs)
+
+    def vjp_v2(self, *args, **kwargs):
+        self._record(args[7], args[8], 1)
+        return self.real.vjp_v2(*args, **kwargs)
+
+    def value_v3(self, *args, **kwargs):
+        self._record(args[6], False, args[7])
+        return self.real.value_v3(*args, **kwargs)
+
+    def layer_v3(self, *args, **kwargs):
+        self._record(args[2], False, args[3])
+        return self.real.layer_v3(*args, **kwargs)
+
+    def vjp_v3(self, *args, **kwargs):
+        self._record(args[5], False, args[6])
+        return self.real.vjp_v3(*args, **kwargs)
+
+
+def costed_v3(grid_cost):
+    def cost(threads, warp, tiles):
+        if tiles > 1:
+            return grid_cost
+        return {(2, True): 1.0, (2, False): 1.2, (4, False): 1.1}[(threads, warp)]
+
+    holder = {}
+
+    def timer(fn):
+        fn()
+        return cost(*holder["ext"].last)
+
+    backend = get_backend("cuda_v3_emu", timer=timer, grid_capacity=8)
+    holder["ext"] = backend._ext = CostedExt(backend._ext, cost)
+    return backend
+
+
+@pytest.mark.parametrize("grid_cost,expected", [(0.95, "warp2"), (0.85, "grid8x2")])
+def test_v3_keeps_the_v2_decision_unless_grid_wins_by_margin(grid_cost, expected):
+    backend = costed_v3(grid_cost)
+    p = make_large_capacity(1, 6, 199, seed=1)
+    backend.warm_up(backend.prepare(p), "shannon", GAMMA)
+    _run(backend, p)
+    for op in ("value", "layer", "vjp"):
+        assert backend.describe(op).startswith(expected)
+
+
+def test_v3_reuses_the_v2_decision_without_retiming():
+    timed = []
+
+    def timer(fn):
+        fn()
+        timed.append(1)
+        return float(len(timed))
+
+    p = make_knapsack(4, 6, seed=8)
+    v2 = get_backend("cuda_v2_emu", timer=timer)
+    v2.warm_up(v2.prepare(p), "gini", GAMMA)
+    after_v2 = len(timed)
+    v3 = get_backend("cuda_v3_emu", timer=timer, grid_capacity=1)  # 1 // 4 = 0 tiles: no grid candidate
+    v3.warm_up(v3.prepare(p), "gini", GAMMA)
+    assert len(timed) == after_v2
+    _run(v2, p, "gini")
+    _run(v3, p, "gini")
+    for op in ("value", "layer", "vjp"):
+        assert v3.describe(op) == v2.describe(op)
+
+
+def test_v3_forced_grid_beyond_capacity_raises():
+    backend = get_backend("cuda_v3_emu", launch="grid9x2", grid_capacity=8)
+    with pytest.raises(ValueError, match="capacity"):
+        _run(backend, make_large_capacity(1, 6, 199, seed=1))
+
+
+def test_v3_forced_grid_matches_official():
+    p = make_large_capacity(2, 8, 199, seed=2)
+    ref = get_backend("numba_opt", dtype="float64")
+    want = _run(ref, p)
+    backend = get_backend("cuda_v3_emu", launch="grid4x2", grid_capacity=8)
+    got = _run(backend, p)
+    for g, w in zip(got, want):
+        np.testing.assert_allclose(g, w, rtol=1e-9, atol=1e-9 * max(1.0, float(np.abs(w).max())))
+    assert backend.describe("vjp") == "grid4x2 rows=global"
+
+
+@pytest.mark.parametrize("make,label", [
+    (lambda: make_large_capacity(1, 6, 199, seed=1), "grid7x2"),
+    (lambda: make_knapsack(1, 10, seed=2), "warp2"),
+])  # fmt: skip
+def test_v3_heuristic_uses_grid_only_for_wide_rows(make, label):
+    backend = get_backend("cuda_v3_emu", launch="heuristic", grid_capacity=8, grid_min_width=64,
+                          timer=lambda fn: pytest.fail("tuned"))  # fmt: skip
+    p = make()
+    _run(backend, p)
+    assert backend.describe("value").startswith(label)
+
+
+def test_v2_rejects_grid_launches():
+    with pytest.raises(ValueError, match="cuda_v3"):
+        get_backend("cuda_v2_emu", launch="grid2x2")
+
+
+@pytest.mark.parametrize("launch", ["grid2x48", "grid4x2048", "grid1x256", "warp64"])
+def test_cuda_v3_rejects_impossible_launches(launch):
+    with pytest.raises(ValueError, match="launch"):
+        get_backend("cuda_v3", device="cuda", launch=launch)
+
+
+@pytest.mark.parametrize("launch", ["auto", "heuristic", "grid16x1024", "grid2x256", "warp32", "block128"])
+def test_cuda_v3_accepts_valid_launches(launch):
+    try:
+        get_backend("cuda_v3", device="cuda", launch=launch)
+    except BackendUnavailable:
+        pass  # no GPU here: the launch itself was accepted
+
+
+def test_v3_resolves_the_launch_once_per_op():
+    """Where cuda_v3 runs the cuda_v2 launch, it must not pay for choosing the launch twice."""
+    backend = get_backend("cuda_v3_emu", grid_capacity=1, timer=lambda fn: (fn(), 1.0)[1])
+    p = make_knapsack(4, 6, seed=8)
+    backend.warm_up(backend.prepare(p), "shannon", GAMMA)
+    calls = []
+    original = backend._launch_config
+    backend._launch_config = lambda family, *args: calls.append(family) or original(family, *args)
+    _run(backend, p)
+    assert calls == ["value", "layer", "vjp"]
+
+
+def test_unhashable_timer_is_accepted():
+    """Any callable works as a timer, also one that cannot be hashed (e.g. a dataclass with __call__)."""
+    import dataclasses
+
+    @dataclasses.dataclass
+    class Timer:
+        calls: int = 0
+
+        def __call__(self, fn):
+            fn()
+            self.calls += 1
+            return float(self.calls)
+
+    timer = Timer()
+    backend = get_backend("cuda_v2_emu", timer=timer)
+    _run(backend, make_knapsack(3, 6, seed=1))
+    assert timer.calls > 0

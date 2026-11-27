@@ -31,7 +31,7 @@ def load_emulation():
 
         return cpp_extension.load(
             name="knapsack_cuda_emu",
-            sources=[str(CSRC / "dp_emulate.cpp"), str(CSRC / "dp_emulate_v2.cpp")],
+            sources=[str(CSRC / name) for name in ("dp_emulate.cpp", "dp_emulate_v2.cpp", "dp_emulate_v3.cpp")],
             extra_include_paths=[str(CSRC)],
             extra_cflags=["-O3", "-pthread"],
             extra_ldflags=["-pthread"],
@@ -63,7 +63,7 @@ def _build_cuda():
     try:
         return cpp_extension.load(
             name="knapsack_cuda_kernels",
-            sources=[str(CSRC / "dp_cuda.cu"), str(CSRC / "dp_cuda_v2.cu"), str(CSRC / "dp_binding.cpp")],
+            sources=[str(CSRC / name) for name in ("dp_cuda.cu", "dp_cuda_v2.cu", "dp_cuda_v3.cu", "dp_binding.cpp")],
             extra_include_paths=[str(CSRC)],
             extra_cuda_cflags=cuda_flags,
             extra_cflags=["-O3"],
@@ -74,7 +74,7 @@ def _build_cuda():
 
 
 def load_cuda():
-    """The CUDA kernel extension (v1 and v2), built for the current GPU on first use.
+    """The CUDA kernel extension (v1, v2 and v3), built for the current GPU on first use.
 
     Set ``TORCH_CUDA_ARCH_LIST`` (e.g. ``"8.9"``) to force the architecture and
     ``CUDAHOSTCXX`` to choose nvcc's host compiler. The outcome, success or

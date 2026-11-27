@@ -36,6 +36,11 @@ struct CudaGroupCtx {
   __device__ __forceinline__ int lane() const { return tid & 31; }
   __device__ __forceinline__ int warp() const { return tid >> 5; }
   __device__ __forceinline__ int nwarps() const { return (nthreads + 31) >> 5; }
+  // One block (or warp) per group: row sums go straight to their output.
+  __device__ __forceinline__ int block_tid() const { return tid; }
+  __device__ __forceinline__ int tile() const { return 0; }
+  static constexpr int tiles = 1;
+  static constexpr void* partials = nullptr;
   template <class T>
   __device__ __forceinline__ T shfl_down(T v, int offset) const {
     return __shfl_down_sync(0xffffffffu, v, offset);

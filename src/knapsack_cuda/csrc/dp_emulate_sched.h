@@ -268,7 +268,11 @@ class SerialSync final : public GroupSync {
   bool divergent_ = false;
 };
 
-// Group context of the v2 bodies (same members as the CUDA group context).
+// Group context of the v2/v3 bodies (same members as the CUDA group contexts).
+// A group may be split into blocks of `block_threads` threads (a grid launch:
+// one group per instance spanning several blocks). Warps, reduction slots and
+// block_tid() are then per block, tile() is the block's index in the group, and
+// row sums are emitted to `partials` (one value per block) instead of `out`.
 struct EmuGroupCtx {
   int64_t instance;
   int tid;
@@ -276,32 +280,44 @@ struct EmuGroupCtx {
   int warp_width;
   GroupSync* group;
   double* shuffle;  // nthreads values shared by the group
+  int block_threads = 0;  // 0: the whole group is one block
+  int tiles = 1;
+  void* partials = nullptr;
 
+  int block_size() const { return block_threads > 0 ? block_threads : nthreads; }
   void sync() const { group->barrier(tid, -1); }
   int lane() const { return tid % warp_width; }
-  int warp() const { return tid / warp_width; }
-  int nwarps() const { return (nthreads + warp_width - 1) / warp_width; }
+  int warp() const { return (tid % block_size()) / warp_width; }
+  int nwarps() const { return (block_size() + warp_width - 1) / warp_width; }
+  int block_tid() const { return tid % block_size(); }
+  int tile() const { return tid / block_size(); }
 
   // Value of lane `lane() + offset` of this warp, 0 when that lane does not exist.
   template <class T>
   T shfl_down(T v, int offset) const {
-    const int w = warp();
-    const int lanes = std::min(warp_width, nthreads - w * warp_width);
+    const int key = tid / warp_width;  // warps never straddle blocks
+    const int lanes = std::min(warp_width, block_size() - warp() * warp_width);
     shuffle[tid] = static_cast<double>(v);
-    group->barrier(tid, w);
+    group->barrier(tid, key);
     const int src = lane() + offset;
-    const T out = src < lanes ? static_cast<T>(shuffle[w * warp_width + src]) : T(0);
-    group->barrier(tid, w);
+    const T out = src < lanes ? static_cast<T>(shuffle[tid - lane() + src]) : T(0);
+    group->barrier(tid, key);
     return out;
   }
 };
 
 // Runs body(ctx) for every thread of `groups` groups of `threads` threads.
+// With block_threads > 0 each group is split into blocks of that size (see
+// EmuGroupCtx) and block row sums go to `partials`.
 inline void launch_groups(int64_t groups, int threads, int warp_width, Schedule schedule,
                           const std::function<void(const EmuGroupCtx&)>& body,
-                          double timeout_s = kDefaultTimeout) {
+                          double timeout_s = kDefaultTimeout, int block_threads = 0, void* partials = nullptr) {
   if (threads < 1) throw std::invalid_argument("threads per group must be >= 1");
   if (warp_width < 1 || warp_width > threads) throw std::invalid_argument("warp width must be in [1, threads]");
+  if (block_threads > 0 && (threads % block_threads != 0 || block_threads % warp_width != 0)) {
+    throw std::invalid_argument("warp width must divide the block size, and the block size the group size");
+  }
+  const int tiles = block_threads > 0 ? threads / block_threads : 1;
   const int64_t per_wave = std::max<int64_t>(1, kMaxConcurrentThreads / threads);
   for (int64_t first = 0; first < groups; first += per_wave) {
     const int64_t last = std::min(groups, first + per_wave);
@@ -327,7 +343,7 @@ inline void launch_groups(int64_t groups, int threads, int warp_width, Schedule 
         workers.emplace_back([&, sync, shuffle, instance, t, slot] {
           try {
             sync->start(t);
-            body(EmuGroupCtx{instance, t, threads, warp_width, sync, shuffle});
+            body(EmuGroupCtx{instance, t, threads, warp_width, sync, shuffle, block_threads, tiles, partials});
             sync->finish(t);
           } catch (const GroupAborted&) {
             errors[slot] = std::current_exception();

@@ -13,6 +13,7 @@
 
 namespace kc_emu {
 void register_v2(pybind11::module& m);
+void register_v3(pybind11::module& m);
 }  // namespace kc_emu
 
 namespace {
@@ -142,4 +143,5 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("_table_offset", &table_offset);
   m.def("_divergent_sync", &divergent_sync);
   kc_emu::register_v2(m);
+  kc_emu::register_v3(m);
 }

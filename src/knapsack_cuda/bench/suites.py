@@ -30,7 +30,8 @@ SUITE_B_CAPACITIES = (1_000, 3_000, 10_000, 30_000, 100_000, 300_000, 1_000_000)
 SCALING_THREADS = (1, 2, 4, 8, 12, 16, 20)
 
 # Ablation of the CUDA optimisation ladder: representative training shapes, one
-# large-capacity shape whose rows do not fit in shared memory (global-row path).
+# large-capacity shape whose rows do not fit in shared memory (global-row path),
+# and one single instance with very wide rows (where several blocks per instance matter).
 ABLATION_SHAPES = [
     ("knapsack", 256, 100, 275),
     ("knapsack", 1024, 250, 687),
@@ -38,6 +39,7 @@ ABLATION_SHAPES = [
     ("topk", 4096, 100, 10),
     ("topk", 256, 1000, 100),
     ("knapsack", 8, 100, 30_000),
+    ("knapsack", 1, 100, 100_000),
 ]
 ABLATION_OPS = [("value", 0), ("layer", 0), ("vjp", 0), ("step", 0)]
 

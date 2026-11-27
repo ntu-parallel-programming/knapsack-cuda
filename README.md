@@ -21,7 +21,8 @@ src/knapsack_cuda/
     torch_naive.py             PyTorch eager framework baseline (CPU / CUDA)
     cuda_v1.py                 our first CUDA kernels (and their CPU emulation for tests)
     cuda_v2.py                 the optimisation ladder cuda_v2_rows, cuda_v2_fused, cuda_v2
-    _tuning.py                 launch-configuration autotuner of cuda_v2
+    cuda_v3.py                 cuda_v3: several blocks per instance (cooperative launch)
+    _tuning.py                 launch-configuration autotuner of cuda_v2 and cuda_v3
   csrc/                        CUDA / C++ sources of the kernels (shared kernel bodies)
   layers.py                    differentiable layer (torch.autograd.Function)
   bench/                       timing, guards, suites, runner, CLI
@@ -76,13 +77,29 @@ one, so the `ablation` suite can attribute the speedup and the memory saving to 
 | L1 | `cuda_v2_rows` | the DP row recurrences run on two row buffers per instance in shared memory, so the V table is gone | 1, 2, 4 |
 | L2 | `cuda_v2_fused` | the row sums of `y` and of the VJP are fused into the sweeps, and the VJP recomputes E on the fly, so only Q and V-dot are stored | 1, 1, 2 |
 | L3 | `cuda_v2` | narrow rows run as one warp per instance (several instances per block), and the launch configuration is autotuned per shape | 1, 1, 2 |
+| L4 | `cuda_v3` | when there are few instances with wide rows, one instance runs on several blocks (one cooperative launch per sweep, `grid.sync()` between rows) | 1, 1, 2 |
 
 "Tables kept" counts the (B, n+1, C+1) tables resident while an op runs, which is what the
 memory guard uses, so `cuda_v2` reaches configurations that `cuda_v1` cannot (e.g. B = 1024,
 n = 1000 in FP32). Rows that do not fit in shared memory (the opt-in limit is 99 KB per block on
 sm_89) fall back to two or four rows of global scratch per instance. That keeps the table savings
-but not the speed of shared memory. Several blocks per instance for very large C are left to a
-later version. Sampling (Algorithm 3) uses the `cuda_v1` kernel at every level.
+but not the speed of shared memory. Sampling (Algorithm 3) uses the `cuda_v1` kernel at every level.
+
+### Several blocks per instance (`cuda_v3`)
+
+With B = 1 or 8 (suite B), one block per instance uses only 1 to 8 of the GPU's SMs. `cuda_v3`
+lets one instance span `tiles` blocks. Each sweep of the DP is one cooperative launch, and the
+blocks meet at `grid.sync()` after every row (the row recurrence reads columns `c - w` that
+belong to other blocks). The rows then live in global memory. Row sums (`y` and the VJP output)
+are reduced per block and then added up in a fixed order by a small kernel, so results are
+bitwise reproducible, with no atomics. A cooperative launch only works if all its blocks are
+resident at once, so the number of blocks is checked against the occupancy-based capacity
+before every launch, and an oversize request raises instead of hanging. Without cooperative
+launch support `cuda_v3` runs exactly like `cuda_v2`.
+
+`cuda_v3` starts from the decision `cuda_v2` makes for the same shape and switches to a grid
+launch (e.g. `grid16x1024` in `backend_config`) only when it is at least 10% faster on the probe,
+so it never runs a different launch than `cuda_v2` where several blocks do not help.
 
 `cuda_v2` chooses, per shape (batch size and row width), between warp groups and block groups of
 64 to 1024 threads. Before a configuration is measured, each candidate is timed on a probe with
@@ -104,9 +121,11 @@ from knapsack_cuda.layers import knapsack_layer
 y = knapsack_layer(theta, weights, capacity, gamma=1.0, regularizer="tsallis")  # (B, n), differentiable
 ```
 
-On CUDA tensors this runs `cuda_v2` with the fixed launch rule, so results are reproducible from
-run to run and no tuning happens inside a training step. On CPU tensors it runs `torch_naive`. To
-autotune instead, pass `backend=get_backend("cuda_v2", device="cuda", dtype="float32", launch="auto")`.
+On CUDA tensors this runs `cuda_v3` with its fixed launch rule (several blocks per instance for
+rows of at least 8192 columns when at least two blocks per instance fit, otherwise the `cuda_v2`
+rule), so results are reproducible from run to run and no tuning happens inside a training step.
+On CPU tensors it runs `torch_naive`. To autotune instead, pass
+`backend=get_backend("cuda_v3", device="cuda", dtype="float32", launch="auto")`.
 
 ### Verification without a GPU
 
@@ -168,9 +187,10 @@ First, on a new machine or after pulling new kernels, run the GPU smoke check (a
 bash scripts/gpu_smoke.sh
 ```
 
-It builds the CUDA extension, runs every GPU test, checks every `cuda_v2` kernel with
-`compute-sanitizer` (memcheck, racecheck and synccheck, if the tool is installed with the CUDA
-Toolkit), runs the quick suite on the GPU (results in the ignored `results/_smoke/`) and ends
+It builds the CUDA extension, runs every GPU test, prints whether cooperative launch is available
+(needed by `cuda_v3`, otherwise it warns and `cuda_v3` runs as `cuda_v2`), checks every `cuda_v2`
+and `cuda_v3` kernel with `compute-sanitizer` (memcheck, racecheck and synccheck, if the tool is
+installed with the CUDA Toolkit), runs the quick suite on the GPU (results in the ignored `results/_smoke/`) and ends
 with a summary. If it reports a failure, paste the whole output
 back before starting the long run. Things only this check can verify: the extension builds with
 your toolkit, the kernels launch (including 1024-thread blocks, threads handling several columns
@@ -227,7 +247,7 @@ results directory without re-running the baselines.
 | `a` | Training regime (main story) | Knapsack and top-k, regularizers Shannon, Gini and Tsallis, B in {1, 32, 256, 1024, 4096}, n in {10, 25, 50, 100, 250, 500, 1000}. C = floor(2.75 n) for knapsack and k = 10% of n (rounded half up) for top-k. The official `numba_ref` runs on B <= 256 and n <= 250 only. |
 | `b` | Scalability in the capacity | Knapsack with all regularizers, B in {1, 8}, n in {100, 1000}, C from 1e3 to 1e6. Weights are uniform on {1, ..., 4C/n}. |
 | `cpu_scaling` | CPU strong/weak scaling | `numba_opt` (and `numba_ref`) `step` with 1, 2, 4, 8, 12, 16 and 20 threads (capped at the machine). Strong scaling uses B = 256, n = 100 and B = 1, n = 1000, C = 1e5. Weak scaling uses B = 32 x threads. |
-| `ablation` | Contribution of each CUDA optimisation | All levels from `cuda_v1` to `cuda_v2`, FP32 and FP64, Shannon only, ops `value`, `layer`, `vjp` and `step`, on knapsack (B, n) = (256, 100), (1024, 250), (32, 1000), top-k (4096, 100), (256, 1000), and knapsack B = 8, n = 100, C = 30000 (rows too wide for shared memory). Runs only on a GPU. |
+| `ablation` | Contribution of each CUDA optimisation | All levels from `cuda_v1` to `cuda_v3`, FP32 and FP64, Shannon only, ops `value`, `layer`, `vjp` and `step`, on knapsack (B, n) = (256, 100), (1024, 250), (32, 1000), top-k (4096, 100), (256, 1000), knapsack B = 8, n = 100, C = 30000 (rows too wide for shared memory) and knapsack B = 1, n = 100, C = 100000 (where several blocks per instance matter most). Runs only on a GPU. |
 | `quick` | Smoke test | B in {1, 32}, n in {10, 50}, Shannon only. |
 
 Operations timed per configuration: `value` (Algorithm 1), `layer` (Algorithm 2), `sample`
@@ -308,6 +328,14 @@ CUDA tests are marked `cuda` and are skipped automatically without a GPU. The `n
 are skipped when `nvcc` is not installed. Set `CUDAHOSTCXX` if your `nvcc` needs an older host
 compiler (e.g. `CUDAHOSTCXX=g++-12` for CUDA 12.0) and `KC_STRICT_WARNINGS=1` to treat kernel
 warnings as errors.
+
+## Future work
+
+Left out on purpose to keep the kernels verifiable before the deadline: pipelining the
+multi-block sweeps with per-block flags instead of a grid-wide barrier, CUDA graphs for the
+small-problem launch overhead, a compile-time choice of shared or global rows (so the compiler
+can emit shared-memory loads and stores), faster sampling (Algorithm 3), and sub-warp groups for
+very narrow Top-k rows.
 
 ## License and attribution
 

@@ -83,7 +83,7 @@ def test_memory_estimates_keep_headroom(name, op):
     assert backend.resident_tables(op) >= RESIDENT_TABLES[op] + 0.1
 
 
-CUDA_LEVELS = ["cuda_v1", "cuda_v2_rows", "cuda_v2_fused", "cuda_v2"]
+CUDA_LEVELS = ["cuda_v1", "cuda_v2_rows", "cuda_v2_fused", "cuda_v2", "cuda_v3"]
 
 
 @pytest.mark.cuda
