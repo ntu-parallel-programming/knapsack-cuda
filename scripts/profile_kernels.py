@@ -33,6 +33,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ncu", default=None, help="path of the ncu executable (default: searched)")
     parser.add_argument("--only", default=None, help=f"comma-separated subset of {','.join(CUDA_BACKENDS)}")
     parser.add_argument("--replay-mode", default="kernel", choices=("kernel", "application"))
+    parser.add_argument(
+        "--clock-control", default="base", choices=("base", "none"), help="ncu clock control (default: lock to base)"
+    )
     parser.add_argument("--timeout", type=float, default=1800.0, help="seconds per configuration")
     args = parser.parse_args(argv)
 
@@ -55,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         counts = run_profiling(
             out_dir, ncu=ncu, resume=args.resume, configs=configs, replay_mode=args.replay_mode,
-            timeout_s=args.timeout, log=lambda line: print(line, flush=True),
+            clock_control=args.clock_control, timeout_s=args.timeout, log=lambda line: print(line, flush=True),
         )  # fmt: skip
     except CounterPermissionError as exc:
         print(exc, file=sys.stderr)

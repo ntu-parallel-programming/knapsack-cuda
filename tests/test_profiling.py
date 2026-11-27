@@ -305,3 +305,26 @@ def test_load_profile(tmp_path, fake_ncu):
     assert frame["batch"].dtype.kind == "i"
     assert len(profile_summary(frame)) == 2
     assert load_profile(tmp_path / "nothing").empty
+
+
+def test_find_ncu_picks_newest_install_under_cuda_home(tmp_path, monkeypatch):
+    for version in ("2023.1.0", "2024.3.2", "2022.4.1"):
+        exe = tmp_path / f"nsight-compute-{version}" / "ncu"
+        exe.parent.mkdir()
+        exe.write_text("")
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setenv("CUDA_HOME", str(tmp_path))
+    monkeypatch.setattr(profiling, "SEARCH_DIRS", ())
+    assert profiling.find_ncu(None) == str(tmp_path / "nsight-compute-2024.3.2" / "ncu")
+
+
+def test_rerunning_one_level_keeps_the_other_levels(tmp_path, fake_ncu):
+    script, log = fake_ncu
+    out = tmp_path / "out"
+    profiling.run_profiling(out, ncu=str(script), configs=TWO, log=lambda *_: None)
+    log.write_text("")
+    counts = profiling.run_profiling(out, ncu=str(script), configs=TWO[1:], log=lambda *_: None)
+    assert counts == {"ok": 1}
+    assert log.read_text().split() == ["cuda_v2"]
+    rows = _rows(out / "profile.csv")
+    assert sorted(r["backend"] for r in rows) == ["cuda_v1", "cuda_v1", "cuda_v2", "cuda_v2"]

@@ -144,7 +144,7 @@ def parse_ncu_raw_csv(text: str) -> pd.DataFrame:
 
 
 def _version_key(path: Path) -> tuple:
-    return tuple(int(p) if p.isdigit() else -1 for p in re.split(r"[.\-]", path.parent.name))
+    return tuple(int(p) for p in re.findall(r"\d+", path.parent.name))
 
 
 def find_ncu(explicit: str | None = None) -> str:
@@ -156,10 +156,14 @@ def find_ncu(explicit: str | None = None) -> str:
     found = shutil.which("ncu")
     if found:
         return found
-    for home in (os.environ.get("CUDA_HOME"), "/usr/local/cuda"):
-        if home and (Path(home) / "bin" / "ncu").is_file():
-            return str(Path(home) / "bin" / "ncu")
-    installs = sorted((p for d in SEARCH_DIRS for p in d.glob("*/ncu") if p.is_file()), key=_version_key)
+    homes = [Path(h) for h in (os.environ.get("CUDA_HOME"), "/usr/local/cuda") if h]
+    for home in homes:
+        if (home / "bin" / "ncu").is_file():
+            return str(home / "bin" / "ncu")
+    # Nsight Compute installs: <CUDA_HOME>/nsight-compute-<version>/ncu or /opt/nvidia/nsight-compute/<version>/ncu.
+    candidates = [p for home in homes for p in home.glob("nsight-compute-*/ncu")]
+    candidates += [p for d in SEARCH_DIRS for p in d.glob("*/ncu")]
+    installs = sorted((p for p in candidates if p.is_file()), key=_version_key)
     if installs:
         return str(installs[-1])
     raise FileNotFoundError(
@@ -178,10 +182,11 @@ def ncu_version(ncu: str) -> str:
 
 
 def profile_command(
-    ncu: str, report: Path, config: ProfileConfig, python: str, replay_mode: str = "kernel"
+    ncu: str, report: Path, config: ProfileConfig, python: str, replay_mode: str = "kernel", clock_control: str = "base"
 ) -> list[str]:
     return [
         ncu, "--profile-from-start", "off", "--target-processes", "all", "--replay-mode", replay_mode,
+        "--clock-control", clock_control,
         "--metrics", ",".join(PROFILE_METRICS), "-f", "-o", str(report),
         python, "-m", "knapsack_cuda.bench.profile_one", *config.args(),
     ]  # fmt: skip
@@ -219,15 +224,15 @@ def _launches(stdout: str) -> str | None:
     return None
 
 
-def _profile_one(config, *, ncu, python, replay_mode, timeout_s) -> tuple[str, str, str, pd.DataFrame]:
+def _profile_one(config, *, ncu, python, replay_mode, clock_control, timeout_s) -> tuple[str, str, str, pd.DataFrame]:
     """(status, error, backend_config, kernels) of one configuration."""
     empty = pd.DataFrame()
     with tempfile.TemporaryDirectory() as tmp:
         report = Path(tmp) / "profile.ncu-rep"
         try:
             proc = subprocess.run(
-                profile_command(ncu, report, config, python, replay_mode), capture_output=True, text=True,
-                timeout=timeout_s, check=False,
+                profile_command(ncu, report, config, python, replay_mode, clock_control),
+                capture_output=True, text=True, timeout=timeout_s, check=False,
             )  # fmt: skip
         except subprocess.TimeoutExpired:
             return "error", f"timed out after {timeout_s:.0f} s", "", empty
@@ -282,6 +287,7 @@ def run_profiling(
     resume: bool = False,
     configs: list[ProfileConfig] | None = None,
     replay_mode: str = "kernel",
+    clock_control: str = "base",
     timeout_s: float = 1800.0,
     log: Callable[[str], None] = print,
 ) -> Counter:
@@ -294,8 +300,15 @@ def run_profiling(
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / "profile.csv"
     configs = profile_configs() if configs is None else list(configs)
-    kept = [r for r in _read_rows(path) if r["status"] == "ok"] if resume else []
-    done = {tuple(r[c] for c in CONFIG_COLUMNS) for r in kept}
+    selected = {c.key() for c in configs}
+    existing = _read_rows(path)
+    # Rows of configurations outside this run are kept as they are. Rows of the selected ones are
+    # replaced, except, with ``resume``, the successful ones (those configurations are skipped).
+    kept = [
+        r for r in existing
+        if tuple(r[c] for c in CONFIG_COLUMNS) not in selected or (resume and r["status"] == "ok")
+    ]  # fmt: skip
+    done = {tuple(r[c] for c in CONFIG_COLUMNS) for r in kept if r["status"] == "ok"}
     _write_rows(path, kept, append=False)
     todo = [c for c in configs if c.key() not in done]
 
@@ -308,7 +321,7 @@ def run_profiling(
             "timestamp": _dt.datetime.now(_dt.UTC).isoformat(timespec="seconds"), "run_id": run_id,
             **git_state(), "ncu": ncu, "ncu_version": version, "gpu_name": gpu, "driver_version": driver,
             "metrics": list(PROFILE_METRICS), "replay_mode": replay_mode,
-            "clock_control": "base (ncu default)", "cache_control": "all (ncu default)",
+            "clock_control": clock_control, "cache_control": "all (ncu default)",
             "regularizer": "shannon", "op": "step",
         },
         resume=resume,
@@ -318,7 +331,7 @@ def run_profiling(
     counts: Counter = Counter()
     for i, config in enumerate(todo, 1):
         status, error, launches, kernels = _profile_one(
-            config, ncu=ncu, python=python, replay_mode=replay_mode, timeout_s=timeout_s
+            config, ncu=ncu, python=python, replay_mode=replay_mode, clock_control=clock_control, timeout_s=timeout_s
         )
         base = {
             **dict(zip(CONFIG_COLUMNS, astuple(config))), "regularizer": "shannon", "op": "step",
