@@ -18,8 +18,11 @@ acmart.cls, ACM-Reference-Format.bst, LICENSE-acmart.txt, Makefile, latexmkrc   
 
 ## Regenerating figures, numbers and tables
 
-Every measured value in the paper comes from `results/rtx4090/`. The last section of the evaluation
-notebook ("Paper artifacts") writes `figures/` and `generated/`:
+Every measured value in the paper comes from `results/rtx4090/`: the main suites (`suite_a.csv`,
+`suite_b.csv`, `ablation.csv`, `cpu_scaling.csv`), the follow-up run (`followup.csv`, from
+`scripts/run_followup.sh`: more CPU thread counts, PyTorch as a CUDA graph, the fixed launch rule), the
+launch latency (`latency.json`) and the Nsight Compute profiles (`profile.csv`). The last section of the
+evaluation notebook ("Paper artifacts") writes `figures/` and `generated/`:
 
 ```bash
 uv run jupyter nbconvert --to notebook --execute notebooks/evaluation.ipynb --output-dir /tmp --output evaluation-executed.ipynb

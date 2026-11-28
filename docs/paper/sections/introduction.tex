@@ -27,7 +27,8 @@ suggest recomputation as a remedy. A model whose other layers run on a GPU must 
 values to the host in every step or rely on a framework implementation. An eager PyTorch
 implementation~\cite{paszke2019pytorch}, which issues a few tensor operations per DP row, is slower than
 a tuned CPU implementation in \pn{a.knap.pt.fp32.slow}\% of the single-precision Knapsack training
-steps of our main benchmark.
+steps of our main benchmark, and still in \pn{a.knap.ptg.fp32.slow}\% when its step is replayed as a CUDA
+graph.
 
 This paper shows how to run these DPs efficiently on a GPU and measures what each design decision
 contributes. We make the following contributions.
@@ -38,9 +39,10 @@ contributes. We make the following contributions.
     blocks per instance with cooperative grid synchronization and deterministic reductions
     (Section~\ref{sec:design}).
   \item We evaluate them on an RTX~4090 over \pn{cases.shapes} problem shapes and
-    \pn{cases.measured} measurements against the official CPU code, a tuned CPU implementation and an
-    eager PyTorch implementation. An ablation and Nsight Compute counters attribute the gains, and we
-    report the regimes in which the GPU is slower (Section~\ref{sec:eval}).
+    \pn{cases.measured} measurements against the official CPU code, a tuned CPU implementation at
+    several thread counts and a PyTorch implementation, run eagerly and as a CUDA graph. An ablation and
+    Nsight Compute counters attribute the gains, we compare tuned launches with the fixed launch rule of
+    the layer, and we report the regimes in which the GPU is slower (Section~\ref{sec:eval}).
   \item We test the kernels on a CPU emulator that runs the threads of a group in adversarial orders
     and poisons all buffers, which turns missing barriers into deterministic failures
     (Section~\ref{sec:verification}).
