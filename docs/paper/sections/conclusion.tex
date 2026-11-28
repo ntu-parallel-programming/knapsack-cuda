@@ -3,27 +3,28 @@
 
 We parallelized the smoothed dynamic programs behind differentiable Knapsack and Top-k operators on a
 GPU, with five successive implementations that show which decisions matter. Fusing the reductions into the
-sweeps and recomputing the marginals cut the DRAM traffic and the memory of a training step. Warp groups avoid idle threads on narrow rows, and tuned launches raise the achieved DRAM bandwidth. Splitting one instance over several thread blocks
+sweeps and recomputing the marginals cut the DRAM traffic and the memory of a training step. Warp groups let several instances with narrow rows share a block, and tuned launches raise the
+achieved DRAM bandwidth. Splitting one instance over several thread blocks
 with grid synchronization makes a single wide instance \pn{abl.s7.l4l3.fp32}\x faster than one block per
-instance in FP32. With tuned launches, on an
-RTX~4090, the median speedup of an FP32 training step of the Knapsack layer over the fastest measured CPU
-run is \pn{a.knap.l4.fp32.median}\x in the training regime and \pn{b.knap.l4.fp32.median}\x for one or
-eight instances with large capacities, and L4 is a median of \pn{a.knap.l4pt.fp32.median}\x faster than PyTorch in the training
-regime even when PyTorch replays its step as a CUDA graph. For small batches of short instances and for
+instance in FP32. On an RTX~4090 with tuned launches, the median speedup of an FP32 training step of the
+Knapsack layer over the fastest measured CPU run is \pn{a.knap.l4.fp32.median}\x in the training regime
+and \pn{b.knap.l4.fp32.median}\x for one or eight instances with large capacities. In the training
+regime, L4 also has a median speedup of \pn{a.knap.l4pt.fp32.median}\x over PyTorch, even when PyTorch
+replays its step as a CUDA graph. For small batches of short instances and for
 most Top-k problems with fewer than 256 instances, the CPU remains faster.
 
 \paragraph{Limitations.} We measure the operators, not the end-to-end training of a model, so the effect
 on a full training run depends on how much of a step the layer takes. All results come from one
-consumer GPU with little FP64 throughput, running under WSL2, whose display driver may add launch
-latency, so small problems and FP64 results may differ on data-center GPUs under Linux. Our headline
-results use tuned launches, whose tuning time we did not measure. The fixed rule that the layer uses by
-default is a median of \pn{heur.l4.median}\x slower for L4 and up to \pn{heur.worst.ratio}\x slower on
-wide FP64 rows. Steps shorter than a millisecond vary by tens of percent between measurements, even with
+consumer GPU with little FP64 throughput, running under WSL2. Its display driver can add launch latency,
+and small problems and FP64 results may differ on data-center GPUs under Linux. Our headline results use
+tuned launches, whose tuning time we did not measure. With the fixed rule that the layer uses by default,
+an L4 step takes a median of \pn{heur.l4.median} and up to \pn{heur.worst.ratio} times as long, the
+latter on wide FP64 rows. Steps shorter than a millisecond vary by tens of percent between measurements, even with
 the same launch, so comparisons of short steps, in particular across our two runs, are uncertain at that
 level. The CPU baseline takes the fastest of runs from both days, which favors the CPU. The CPU code
 also allocates new tables in every call while the GPU code reuses cached memory, and we did not measure
 how much of the CPU time, or of its limited thread scaling, this explains. Numba-Opt stores all tables like the reference, and a CPU
-version of the fusion of L2 would narrow the gap. We replayed PyTorch as a CUDA graph but did not evaluate
+version of the fusion of L2 could narrow the gap. We replayed PyTorch as a CUDA graph but did not evaluate
 compilers such as \texttt{torch.compile}~\cite{ansel2024pytorch2}, which can also fuse its kernels. Two
 tables of size $O(BnC)$ remain during the VJP, and sampling, which uses the L0 kernel at every level,
 was measured but is not analyzed here.

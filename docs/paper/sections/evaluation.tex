@@ -50,9 +50,10 @@ their pages in every call. PyTorch graph allocates its buffers once when it capt
 runs an untimed preparation, which includes the launch tuning of L3 and L4, and one untimed warm-up call.
 A configuration then runs timed calls until it reaches \pn{method.mintotal}\,s or 100 calls, with at
 least five calls, or three when a call exceeds 10\,s. We report the median. GPU calls are timed with CUDA
-events. Relative to the median, the spread between the 10th and 90th percentile of the calls is
-\pn{var.spread50}\% for the median GPU step, and exceeds \pn{var.spread90.short}\% for one in ten steps
-shorter than a millisecond and \pn{var.spread90.long}\% for one in ten longer steps. A configuration whose estimated memory exceeds \pn{method.memfrac}\% of the
+events. The spread of a GPU step, the distance between the 10th and 90th percentile of its calls
+relative to their median, is \pn{var.spread50}\% for the median step. One in ten steps shorter than a
+millisecond has a spread above \pn{var.spread90.short}\%, and one in ten longer steps a spread above
+\pn{var.spread90.long}\%. A configuration whose estimated memory exceeds \pn{method.memfrac}\% of the
 free memory, or whose single call exceeds \pn{method.maxcall}\,s, is not measured. Speedups use only
 configurations that both implementations completed.
 
@@ -61,9 +62,10 @@ precisions. The main run covered 1 and \pn{env.threads} threads in FP64 and \pn{
 FP32, and the follow-up run the other counts. No thread count is best overall (Section~\ref{sec:cpu}). An
 FP64 GPU result is therefore divided by the fastest FP64 run of the same case over all thread counts and
 both days, which favors the CPU. An FP32 GPU result is divided by the fastest run in either precision,
-because an FP64 result can replace an FP32 one. With all threads, FP32 takes \pn{cpu.fp32over64.top} of
-the FP64 time, but with one thread it is not faster (median ratio \pn{cpu.fp32over64.t1}), and the FP64 run
-is the faster one in \pn{cpu.fp32from64}\% of the FP32 cases.
+because an FP64 result can replace an FP32 one. With all threads, the median FP32 step takes
+\pn{cpu.fp32over64.top} times as long as the FP64 one, but with one thread FP32 is not faster (median
+ratio \pn{cpu.fp32over64.t1}), and the FP64 run is the faster one in \pn{cpu.fp32from64}\% of the FP32
+cases.
 
 \subsection{Overall Speedup}
 
@@ -86,34 +88,37 @@ is the faster one in \pn{cpu.fp32from64}\% of the FP32 cases.
     are shown with their fastest thread count. Other missing points exceeded the memory limit.}
   \Description{Three log-log panels for batch sizes 1, 256 and 4096. For 256 and 4096 instances and at
     least 50 items, L4 lies one to two orders of magnitude below Numba-Opt. For a single instance all
-    implementations except the two PyTorch variants are close. PyTorch is slowest for small problems, and
+    implementations except the two PyTorch variants lie within about an order of magnitude of each
+    other. PyTorch is slowest for small problems, and
     PyTorch graph lies several times below it but above L4.}
   \label{fig:step}
 \end{figure*}
 
-Table~\ref{tab:summary} summarizes the speedup of a training step with tuned launches
-(Section~\ref{sec:fixed} compares them with the fixed rule of the layer). For the Knapsack layer in FP32,
+Table~\ref{tab:summary} summarizes the speedup of a training step with tuned launches. For the Knapsack
+layer in FP32,
 L4 has a median speedup of \pn{a.knap.l4.fp32.median}\x in Suite~A and \pn{b.knap.l4.fp32.median}\x in
 Suite~B, where capacities are larger. These medians depend on the grid of batch sizes. In Suite~A the
 FP32 median grows from \pn{a.knap.l4.fp32.b1.median}\x for single instances to
 \pn{a.knap.l4.fp32.b32.median}\x at $B=32$ and \pn{a.knap.l4.fp32.b256.median}\x at $B=256$. In FP64
 the gains are smaller, a median of \pn{a.knap.l4.fp64.median}\x in Suite~A, because the consumer GPU
 executes FP64 arithmetic at a small fraction of its FP32 rate (Section~\ref{sec:counters}).
-Figure~\ref{fig:step} shows the step time for three batch sizes. At $n=100$, an FP32 step of L4 takes
-\pn{ex.1.100.l4.fp32}\,ms for one instance, \pn{ex.256.100.l4.fp32}\,ms for 256 and
-\pn{ex.4096.100.l4.fp32}\,ms for 4096. The GPU absorbs the first few hundred instances at little extra
-cost and then grows roughly in proportion to the batch, which is why the speedup rises with $B$. At $B=256$ the CPU takes \pn{ex.256.100.cpu.fp32}\,ms, a
+Figure~\ref{fig:step} shows how the step time scales with the batch size and the number of items. At
+$n=100$, an FP32 step of L4 takes \pn{ex.1.100.l4.fp32}\,ms for one instance, \pn{ex.256.100.l4.fp32}\,ms
+for 256 and \pn{ex.4096.100.l4.fp32}\,ms for 4096. Up to a few hundred instances the step time grows
+little, and beyond that roughly in proportion to the batch, which is why the speedup rises with $B$. At $B=256$ the CPU takes \pn{ex.256.100.cpu.fp32}\,ms, a
 speedup of \pn{ex.256.100.l4x.fp32}\x.
 
 Part of this gain comes from the algorithm and part from the hardware. L0 stores the same tables as the
 CPU code, so comparing the two approximates the effect of the hardware, although they also differ in
 parallelization and compiler. L0 has a median speedup of \pn{a.knap.l0.fp32.median}\x for the Knapsack in
-FP32 and is slower in \pn{a.knap.l0.fp32.slow}\% of the cases, so most of these problems gain from the GPU
-even without the later optimizations.
+FP32 and is slower in \pn{a.knap.l0.fp32.slow}\% of the cases. The median speedup thus rises from
+\pn{a.knap.l0.fp32.median}\x with L0 to \pn{a.knap.l4.fp32.median}\x with L4, and L1 to L4 gain most on
+large batches and on wide rows (Table~\ref{tab:ablation}).
 
-PyTorch is a median of \pn{a.knap.pt.fp32.inv}\x slower than the CPU, which shows that running on a GPU
-is not enough when every row costs several kernel launches from Python. Replaying its step as a CUDA graph
-makes it a median of \pn{a.knap.graphx.fp32.median}\x faster for the FP32 Knapsack. On the
+For the FP32 Knapsack, eager PyTorch has a median slowdown of \pn{a.knap.pt.fp32.inv}\x against the
+CPU, which shows that running on a GPU is not enough when every row costs several kernel launches from
+Python. Replaying its step as a CUDA graph gives a median speedup of \pn{a.knap.graphx.fp32.median}\x over
+eager execution. On the
 \pn{a.knap.graphx.fp32.cases} cases that both variants measured, eager PyTorch is slower than the CPU in
 \pn{a.knap.pt.fp32.sharedslow}\% and PyTorch graph still in \pn{a.knap.ptg.fp32.slow}\%, likely because it
 still runs several small kernels per row. The other \pn{a.knap.ptonly.fp32} cases, with the largest
@@ -149,8 +154,8 @@ training step also pays: one trivial PyTorch kernel followed by a synchronizatio
 (Section~\ref{sec:setup}). The second region is Top-k. Its rows have only $k+1$ columns, 101 for
 $n=1000$, so an instance offers little parallelism. In FP32, L4 is slower for
 \pn{a.topk.l4.fp32.b32.slow}\% of the Top-k cases at $B=32$ and has a median speedup of
-\pn{a.topk.l4.fp32.b256.median}\x at $B=256$. In FP64, Top-k is slower than the CPU in
-\pn{a.topk.l4.fp64.slow}\% of all cases.
+\pn{a.topk.l4.fp32.b256.median}\x at $B=256$. In FP64, L4 is slower than the CPU on
+\pn{a.topk.l4.fp64.slow}\% of the Top-k cases.
 
 \subsection{Large Capacities}
 
@@ -168,24 +173,27 @@ $n=1000$, so an instance offers little parallelism. In FP32, L4 is slower for
   \label{fig:capacity}
 \end{figure*}
 
-Suite~B targets the regime in which one block per instance fails: few instances with very wide rows.
+Suite~B targets the regime in which one block per instance leaves most of the GPU idle: few instances
+with very wide rows.
 Figure~\ref{fig:capacity} shows the step time of a single instance. L0 and L3 grow linearly with the
 capacity because one block sweeps the whole row. PyTorch is almost flat but slow, and so is PyTorch
 graph at a lower level, which suggests that a fixed cost per row dominates both. L4 spreads a wide row over many blocks. Its time changes little up to a
 capacity of about $10^4$, where each row costs a barrier regardless of its width, and grows more slowly
 than linearly beyond. At $n=1000$ and $C=\pn{b.cmax}$, L3 takes \pn{b.big.l3.fp32}\,ms and L4
 \pn{b.big.l4.fp32}\,ms in FP32, a speedup of \pn{b.big.l4l3.fp32}\x from multi-block execution alone and
-\pn{b.big.l4cpu.fp32}\x over the CPU. Memory limits the other implementations at this size. With two
+\pn{b.big.l4cpu.fp32}\x over the CPU. At this size, the memory limit excludes L0, both PyTorch variants
+and Numba-Opt in FP64. With two
 stored tables instead of five, L4 leaves \pn{b.notrun.l4}\% of the step configurations of Suite~B
 unmeasured, against \pn{b.notrun.l0}\% for L0 and \pn{b.notrun.pt}\% for PyTorch. Over the
 whole of Suite~B, L3 has a median speedup of \pn{b.knap.l3.fp32.median}\x over the CPU in FP32, against
-\pn{b.knap.l4.fp32.median}\x for L4, so most of the gain on wide rows comes from multi-block execution.
+\pn{b.knap.l4.fp32.median}\x for L4. Most of the gain on wide rows thus comes from multi-block
+execution, which is how the GPU scales to a single wide instance.
 
 \subsection{Contribution of Each Level}
 
 \begin{table*}[t]
   \caption{Ablation: speedup of a training step of each level over L0 for seven shapes (Shannon). S6 has
-    rows too wide for shared memory, S7 is a single instance with a wide row.}
+    rows too wide for shared memory, and S7 is a single instance with a wide row.}
   \label{tab:ablation}
   \small
   \input{generated/tab_ablation}
@@ -194,8 +202,9 @@ whole of Suite~B, L3 has a median speedup of \pn{b.knap.l3.fp32.median}\x over t
 Table~\ref{tab:ablation} attributes the speedup to the levels. On S1, L3 and L4 run the same launch, and
 their medians still differ by \pn{abl.s1.samelaunch}\%, so differences of this size are within the
 run-to-run variation. Keeping the rows in shared memory (L1) changes the step time by a factor of
-\pn{abl.l1.fp32.min} to \pn{abl.l1.fp32.max} in FP32, so removing the $V$ table alone does not matter.
-Fusion and recomputation (L2) bring \pn{abl.l2.fp32.min}\x to \pn{abl.l2.fp32.max}\x in FP32 and reduce
+\pn{abl.l1.fp32.min} to \pn{abl.l1.fp32.max} in FP32, so removing the $V$ table alone does not change
+the step time. Fusion and recomputation (L2) speed up a step by \pn{abl.l2.fp32.min}\x to
+\pn{abl.l2.fp32.max}\x over L0 in FP32 and reduce
 the measured peak memory of a step to \pn{abl.mem.l2.fp32.min} to \pn{abl.mem.l2.fp32.max} times that of
 L0. Tuned launches (L3) raise the FP32 speedup to at most \pn{abl.l3.fp32.max}\x. On S2 the tuner picks
 blocks of \pn{abl.s2.l3.threads} threads for the 688 columns of a row, where L2 uses
@@ -227,9 +236,9 @@ We profiled one training step of every ablation shape, level and precision with 
 (version \pn{env.ncu}), using the launch configurations that the benchmark tuned. The profiler locks the
 clocks to their base frequency and flushes the caches between replays, so its kernel times are a median
 \pn{prof.ratio.median}\x those of the benchmark. We use the counters to explain the timings, not as
-timings. Figure~\ref{fig:profile} shows three effects.
+timings.
 
-First, the DRAM traffic follows the stored tables. In FP32, L1 keeps \pn{prof.dram.l1.fp32.min} to
+The DRAM traffic follows the stored tables (Figure~\ref{fig:profile}, left). In FP32, L1 keeps \pn{prof.dram.l1.fp32.min} to
 \pn{prof.dram.l1.fp32.max} times the traffic of L0, while L2 cuts it to \pn{prof.dram.l2.fp32.min} to
 \pn{prof.dram.l2.fp32.max}. On S2, a step of L0 moves \pn{prof.1024.l0.gb}\,GB at
 \pn{prof.1024.l0.gbps}\,GB/s and L2 moves \pn{prof.1024.l2.gb}\,GB. L3 moves the same data but sustains
@@ -237,18 +246,19 @@ First, the DRAM traffic follows the stored tables. In FP32, L1 keeps \pn{prof.dr
 \pn{prof.1024.l2.dram}\% for L2, with the smaller blocks described above. Writes that are still in the
 72\,MB L2 cache when a kernel ends are not counted, so the traffic of small shapes is a lower bound.
 
-Second, the precisions behave differently~\cite{williams2009roofline}. For the shapes with at least 256
+FP64 and FP32 steps hit different limits. For the shapes with at least 256
 instances, which fill all SMs, FP64 steps reach \pn{prof.fp64.sm.min}\% to \pn{prof.fp64.sm.max}\% of the
 peak SM throughput but at most \pn{prof.fp64.dram.max}\% of the DRAM throughput, and their FP64 pipe is
 busy in \pn{prof.fp64.pipe.min}\% to \pn{prof.fp64.pipe.max}\% of the active cycles of an SM. These steps
-are limited by FP64 arithmetic, which the RTX~4090 executes at 1/64 of its FP32 rate, so saving memory
-traffic helps little. FP32 steps of these shapes reach only \pn{prof.fp32.sm.min}\% to
+are limited by FP64 arithmetic~\cite{williams2009roofline}, which the RTX~4090 executes at 1/64 of its
+FP32 rate. Saving memory traffic therefore helps them little. FP32 steps of these shapes reach only \pn{prof.fp32.sm.min}\% to
 \pn{prof.fp32.sm.max}\% of the SM throughput, keep the FMA pipe busy in at most
 \pn{prof.fp32.fma.max}\% of the active cycles and profit from the traffic savings. The FP64 pipe is idle
 (\pn{prof.fp32.pipe64.max}\%) in every FP32 configuration, so no FP32 kernel computes in double precision
 by accident.
 
-Third, multi-block execution changes the single wide instance S7. In FP32, L3 runs it in one block and
+Multi-block execution raises the utilization of the single wide instance S7. In FP32, L3 runs it in one
+block and
 reaches \pn{prof.b1.l3.sm}\% of the SM throughput and \pn{prof.b1.l3.gbps}\,GB/s. L4 runs it on
 \pn{abl.tiles.fp32} blocks and reaches \pn{prof.b1.l4.sm}\% and \pn{prof.b1.l4.gbps}\,GB/s, with an L2
 hit rate of \pn{prof.b1.l4.l2}\%.
@@ -279,11 +289,10 @@ instance with $n=\pn{heur.worst.n}$ and $C=\pn{heur.worst.c}$, where the rule la
 \pn{heur.worst.tuned.blocks} blocks of \pn{heur.worst.tuned.threads} threads. Rows narrower than
 \pn{rule.gridmin} columns get no grid launch at all, although the tuner gives them one when the batch is
 small. With few blocks per row, each active SM is saturated by FP64 arithmetic. On S6 and S7, which
-L3 runs with one block per instance, its FP64 pipe is busy in \pn{prof.s6.l3.fp64pipe}\% and
-\pn{prof.s7.l3.fp64pipe}\% of the active cycles, while the whole GPU reaches only \pn{prof.s6.l3.sm}\%
-and \pn{prof.s7.l3.sm}\% of its peak SM throughput. An FP64 step then depends mostly on how many SMs work
-on a row, which the fixed rule keeps small. With
-the fixed rule, the median speedup of L4 over the CPU in Suite~B falls from \pn{b.knap.l4.fp32.median}\x
+L3 runs with one block per instance, the FP64 pipe of the active SMs is busy in at least
+\pn{prof.s67.l3.fp64pipe.min}\% of their active cycles, while the whole GPU reaches only
+\pn{prof.s6.l3.sm}\% (S6) and \pn{prof.s7.l3.sm}\% (S7) of its peak SM throughput. An FP64 step then
+depends mostly on how many SMs work on a row, which the fixed rule keeps small. With the fixed rule, the median speedup of L4 over the CPU in Suite~B falls from \pn{b.knap.l4.fp32.median}\x
 to \pn{b.knap.l4h.fp32.median}\x in FP32 and from \pn{b.knap.l4.fp64.median}\x to
 \pn{b.knap.l4h.fp64.median}\x in FP64.
 
@@ -314,11 +323,10 @@ parallelizes over the columns of a row, \pn{cpu.large.bestthreads} threads are f
 FP64, all \pn{env.threads} threads are fastest in \pn{cpu.win.fp64.t20}\% of the cases, an intermediate
 count in \pn{cpu.win.fp64.mid}\% and one thread in \pn{cpu.win.fp64.t1}\%, and the run with all threads
 takes a median of \pn{cpu.topgap.fp64.median} and at most \pn{cpu.topgap.fp64.max} times as long as the
-fastest one. For the large single instance above, the fastest run of Suite~B also uses
-\pn{cpu.large.b.threads} threads. CPU times also vary between measurements. The scaling suite repeats
+fastest one. CPU times also vary between measurements. The scaling suite repeats
 \pn{cpu.repeat.pairs} configurations of Suites A and B, within the same run or a day apart, and the two
 measurements of a configuration differ by up to \pn{cpu.repeat.max}\%. Thread counts whose times differ
-by less than this cannot be ranked reliably, and taking the fastest of them favors the CPU.
+by less than this cannot be ranked reliably.
 
 \subsection{Accuracy}
 

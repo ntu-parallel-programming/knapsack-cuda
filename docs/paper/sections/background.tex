@@ -79,9 +79,9 @@ VJP, so the memory of a step grows as $O(BnC)$ for a batch of $B$ instances.
 
 Equation~\eqref{eq:recursion} defines a wavefront along the rows~\cite{muraoka1971parallelism}: cell
 $(i,c)$ depends only on row $i-1$ (Figure~\ref{fig:dependency}). Every sweep is therefore a sequence of
-$n$ dependent steps, each parallel over the $C+1$ columns of a row and over the $B$ independent
+$n$ dependent row updates, each parallel over the $C+1$ columns of a row and over the $B$ independent
 instances. The backward sweeps read row $i+1$ at columns $c$ and $c+w_{i+1}$ and have the same
-structure in reverse. The total work of a step is $O(BnC)$ with $O(n)$ dependent steps. Two properties
+structure in reverse. The total work of a step is $O(BnC)$, with $O(n)$ row updates in sequence. Two properties
 shape the GPU design. First, the per-row parallelism $B(C+1)$ ranges in
 our benchmarks over almost seven orders of magnitude, from a single Top-k instance with two columns
 ($C=k=1$) to thousands of instances with thousands of columns or a single capacity of one million. Second, the sweeps read and write whole tables, so in FP32 their cost is dominated by
