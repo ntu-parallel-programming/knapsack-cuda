@@ -32,6 +32,8 @@ scripts/check_kernels_sanitizer.py  runs every cuda_v2 kernel once (for compute-
 scripts/run_benchmarks.sh      one-command benchmark run
 scripts/run_benchmarks.py      benchmark CLI
 scripts/run_profiling.sh       one-command Nsight Compute profile of the CUDA ladder
+scripts/run_followup.sh        follow-up experiments (more CPU thread counts, CUDA graph PyTorch, fixed launch rule)
+scripts/measure_latency.py     GPU launch and synchronization latency
 scripts/profile_kernels.py     profiling CLI
 notebooks/evaluation.ipynb     figures from results/
 results/<device-tag>/          committed benchmark results (one directory per machine)
@@ -359,6 +361,28 @@ records the `ncu` version, GPU, driver, git commit and options of every run.
 `knapsack_cuda.analysis.load.profile_summary` adds up the kernels of each configuration (time, DRAM
 traffic, achieved bandwidth) and averages the percentages (weighted by kernel time, the L2 hit rate by
 L2 sectors).
+
+## Follow-up experiments
+
+`bash scripts/run_followup.sh` (about 1.5 hours) adds measurements that answer questions about the main
+suites, on the `step` of every configuration of suites A and B:
+
+* `numba_opt` with more thread counts: FP32 with 1, 8 and 12 threads, FP64 with 8 and 12 threads (the
+  main suites have FP64 with 1 and all threads and FP32 with all threads),
+* `torch_graph`: the PyTorch baseline with each `step` captured once into a CUDA graph and replayed,
+  which removes the CPU cost of its per-row kernel launches,
+* `cuda_v2_heuristic` and `cuda_v3_heuristic`: `cuda_v2` and `cuda_v3` with the fixed launch rule that
+  `knapsack_layer` uses, instead of the launches tuned per shape.
+
+The rows go to `results/<device-tag>/followup.csv`, with the suite column `followup_a` or `followup_b` and
+otherwise the same cases (and seeds) as suites A and B, so the analysis can join them by case. The script
+runs the test suite first, resumes an interrupted run, and ends with `scripts/measure_latency.py`, which
+writes the latency of a synchronization, of a tiny kernel launch followed by a synchronization, and of
+back-to-back launches to `results/<device-tag>/latency.json`.
+
+The profiling (`scripts/run_profiling.sh`) now also collects the FP64 and FMA pipe utilization
+(`sm__pipe_fp64_cycles_active`, `sm__pipe_fma_cycles_active`). Run it again, without `--resume`, to add
+these columns to `profile.csv`.
 
 ## Evaluation notebook
 

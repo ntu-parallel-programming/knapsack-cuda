@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from knapsack_cuda.backends import CUDA_BACKENDS, MAIN_CUDA_BACKENDS
+from knapsack_cuda.backends import CUDA_BACKENDS, EXTRA_BASELINE_BACKENDS, EXTRA_CUDA_BACKENDS, MAIN_CUDA_BACKENDS
 from knapsack_cuda.problems import case_seed, knapsack_capacity, topk_k
 
-SUITES = ("quick", "a", "b", "cpu_scaling", "ablation")
+SUITES = ("quick", "a", "b", "cpu_scaling", "ablation", "followup")
 SUITE_FILES = {
     "quick": "quick.csv", "a": "suite_a.csv", "b": "suite_b.csv", "cpu_scaling": "cpu_scaling.csv",
-    "ablation": "ablation.csv",
+    "ablation": "ablation.csv", "followup": "followup.csv",
 }  # fmt: skip
 
 REGULARIZERS = ("shannon", "gini", "tsallis")
@@ -28,6 +28,9 @@ SUITE_B_ITEMS = (100, 1000)
 SUITE_B_CAPACITIES = (1_000, 3_000, 10_000, 30_000, 100_000, 300_000, 1_000_000)
 
 SCALING_THREADS = (1, 2, 4, 8, 12, 16, 20)
+# Follow-up suite: extra thread counts of the CPU baseline (the main suites have 1 and all threads in
+# FP64 and all threads in FP32), the PyTorch baseline replayed as a CUDA graph, and the fixed launch rule.
+FOLLOWUP_THREADS = {"float32": (1, 8, 12), "float64": (8, 12)}
 
 # Ablation of the CUDA optimisation ladder: representative training shapes, one
 # large-capacity shape whose rows do not fit in shared memory (global-row path),
@@ -224,6 +227,23 @@ def build_suite(name: str, *, gpu_device: str, max_threads: int) -> list[Case]:
             cases += _cases("cpu_scaling", opt, ("knapsack",), ("shannon",), weak, step)
             ref = [Variant("numba_ref", "cpu", "float64", t)]
             cases += _cases("cpu_scaling", ref, ("knapsack",), ("shannon",), strong, step)
+    elif name == "followup":
+        # Rows are labelled followup_a / followup_b: the same cases as suites A and B (step only), with variants
+        # those suites do not have. The analysis merges them by case.
+        variants = [
+            Variant("numba_opt", "cpu", dtype, t)
+            for dtype, counts in FOLLOWUP_THREADS.items()
+            for t in counts
+            if t < max_threads
+        ]
+        if gpu_device == "cuda":
+            variants += [Variant(b, "cuda", dt, None) for b in (*EXTRA_BASELINE_BACKENDS, *EXTRA_CUDA_BACKENDS)
+                         for dt in ("float32", "float64")]  # fmt: skip
+        step = [("step", 0)]
+        cases = _cases("followup_a", variants, CONSTRAINTS, REGULARIZERS,
+                       _training_shapes(SUITE_A_BATCHES, SUITE_A_ITEMS), step)  # fmt: skip
+        shapes_b = [("knapsack", b, n, c) for n in SUITE_B_ITEMS for c in SUITE_B_CAPACITIES for b in SUITE_B_BATCHES]
+        cases += _cases("followup_b", variants, ("knapsack",), REGULARIZERS, shapes_b, step)
     elif name == "ablation":
         variants = _cuda_variants(gpu_device, CUDA_BACKENDS)
         cases = _cases("ablation", variants, CONSTRAINTS, ("shannon",), ABLATION_SHAPES, ABLATION_OPS)
