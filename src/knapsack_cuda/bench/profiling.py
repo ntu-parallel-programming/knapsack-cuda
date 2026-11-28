@@ -43,6 +43,8 @@ PROFILE_METRICS = (
     "sm__warps_active.avg.pct_of_peak_sustained_active",
     "lts__t_sector_hit_rate.pct",
     "lts__t_sectors.sum",
+    "sm__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_active",
+    "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active",
     "launch__grid_size",
     "launch__block_size",
     "launch__registers_per_thread",
@@ -60,6 +62,7 @@ FAMILY_KERNELS = {
     "vjp": ("vdot_", "vjp_", "edot_", "rowdot_vjp"),
 }
 KERNEL_NAME_COLUMNS = ("Kernel Name", "Function Name", "Demangled Name")
+DEFAULT_CUDA_HOME = Path("/usr/local/cuda")
 SEARCH_DIRS = (Path("/opt/nvidia/nsight-compute"),)
 PERMISSION_HELP = (
     "Nsight Compute may not read the GPU performance counters (ERR_NVGPUCTRPERM).\n"
@@ -173,7 +176,7 @@ def find_ncu(explicit: str | None = None) -> str:
     found = shutil.which("ncu")
     if found:
         return found
-    homes = [Path(h) for h in (os.environ.get("CUDA_HOME"), "/usr/local/cuda") if h]
+    homes = [Path(h) for h in (os.environ.get("CUDA_HOME"), DEFAULT_CUDA_HOME) if h]
     for home in homes:
         if (home / "bin" / "ncu").is_file():
             return str(home / "bin" / "ncu")

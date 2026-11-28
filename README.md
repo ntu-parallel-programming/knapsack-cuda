@@ -32,6 +32,8 @@ scripts/check_kernels_sanitizer.py  runs every cuda_v2 kernel once (for compute-
 scripts/run_benchmarks.sh      one-command benchmark run
 scripts/run_benchmarks.py      benchmark CLI
 scripts/run_profiling.sh       one-command Nsight Compute profile of the CUDA ladder
+scripts/run_followup.sh        follow-up experiments (more CPU thread counts, CUDA graph PyTorch, fixed launch rule)
+scripts/measure_latency.py     GPU launch and synchronization latency
 scripts/profile_kernels.py     profiling CLI
 notebooks/evaluation.ipynb     figures from results/, and the paper's figures, numbers and tables
 docs/paper/                    the MiniConf paper (LaTeX sources and compiled main.pdf)
@@ -360,6 +362,38 @@ records the `ncu` version, GPU, driver, git commit and options of every run.
 `knapsack_cuda.analysis.load.profile_summary` adds up the kernels of each configuration (time, DRAM
 traffic, achieved bandwidth) and averages the percentages (weighted by kernel time, the L2 hit rate by
 L2 sectors).
+
+## Follow-up experiments
+
+`bash scripts/run_followup.sh` (about two hours) adds measurements that answer questions about the main
+suites, on the `step` of every configuration of suites A and B:
+
+* `numba_opt` with more thread counts: FP32 with 1, 8 and 12 threads, FP64 with 8 and 12 threads (the
+  main suites have FP64 with 1 and all threads and FP32 with all threads),
+* `torch_graph`: the PyTorch baseline with each `step` captured once into a CUDA graph and replayed,
+  which removes the CPU cost of its per-row kernel launches. Its `compile_ms` includes the eager warm-up,
+  the capture and the instantiation of the graph,
+* `cuda_v2_heuristic` and `cuda_v3_heuristic`: `cuda_v2` and `cuda_v3` with the fixed launch rule that
+  `knapsack_layer` uses, instead of the launches tuned per shape.
+
+The rows go to `results/<device-tag>/followup.csv`, with the suite column `followup_a` or `followup_b` and
+otherwise the same cases (and seeds) as suites A and B. `load_results` adds a `base_suite` column (`a` or
+`b`) to join them. The script runs the test suite first and resumes an interrupted run. It ends with
+`scripts/measure_latency.py`, which writes to `results/<device-tag>/latency.json` (microseconds):
+
+| Key | Meaning |
+|---|---|
+| `sync_us` | `torch.cuda.synchronize()` with nothing queued (host clock) |
+| `launch_sync_us` | one tiny PyTorch op followed by a synchronization (host clock) |
+| `issue_us` | host time to issue one tiny PyTorch op (dispatcher and kernel launch) |
+| `kernel_us` | device time per tiny kernel when the kernels are already queued (CUDA events) |
+| `graph_kernel_us` | the same, when the kernels are replayed from a CUDA graph |
+
+The profiling (`scripts/run_profiling.sh`) now also collects the FP64 and FMA pipe utilization
+(`sm__pipe_fp64_cycles_active`, `sm__pipe_fma_cycles_active`). The FMA pipe also executes integer
+multiply-adds such as index arithmetic, so read it with care for FP64 kernels. Run the profiling again,
+without `--resume`, to add these columns to `profile.csv`. It rewrites the file as it goes, so if that
+run is aborted, restore the committed profile with `git checkout results/<device-tag>/profile.csv`.
 
 ## Evaluation notebook
 

@@ -1,0 +1,14 @@
+{
+  "available": true,
+  "gpu_name": "NVIDIA GeForce RTX 4090",
+  "repeats": 200,
+  "burst": 1000,
+  "sync_us": 1.8165,
+  "launch_sync_us": 26.905,
+  "issue_us": 5.369045,
+  "kernel_us": 6.335999965667725,
+  "graph_kernel_us": 0.9164800047874451,
+  "timestamp": "2026-11-28T07:56:30+00:00",
+  "git_commit": "c8535e6847dc63e59d2757c75e9c47c2c6490e76",
+  "git_dirty": true
+}

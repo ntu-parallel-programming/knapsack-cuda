@@ -443,7 +443,9 @@ def test_default_run_uses_two_processes(tmp_path, monkeypatch):
     argv = ["--suite", "quick", "--device", "cpu", "--out", str(tmp_path), "--tag", "t"]
     assert cli.main(argv) == 0
     assert len(calls) == 2
-    for cmd, group in zip(calls, ("numba_ref,numba_opt,torch_naive", "cuda_v1,cuda_v2_rows,cuda_v2_fused,cuda_v2,cuda_v3")):
+    groups = ("numba_ref,numba_opt,torch_naive,torch_graph",
+              "cuda_v1,cuda_v2_rows,cuda_v2_fused,cuda_v2,cuda_v3,cuda_v2_heuristic,cuda_v3_heuristic")  # fmt: skip
+    for cmd, group in zip(calls, groups):
         assert cmd[1:3] == ["-m", "knapsack_cuda.bench.cli"]
         assert cmd[3 : 3 + len(argv)] == argv
         assert cmd[-3:] == ["--backends", group, "--single-process"]
@@ -503,7 +505,8 @@ def test_cuda_group_relaunches_after_context_loss(tmp_path, monkeypatch):
     assert cli.main(["--suite", "quick", "--device", "cpu", "--out", str(tmp_path)]) == 0
     assert len(calls) == 4
     assert "--resume" not in calls[1] and all("--resume" in c for c in calls[2:])
-    assert all("cuda_v1,cuda_v2_rows,cuda_v2_fused,cuda_v2,cuda_v3" in c for c in calls[1:])
+    cuda_group = "cuda_v1,cuda_v2_rows,cuda_v2_fused,cuda_v2,cuda_v3,cuda_v2_heuristic,cuda_v3_heuristic"
+    assert all(cuda_group in c for c in calls[1:])
 
 
 def test_context_loss_exit_code(tmp_path, monkeypatch):
