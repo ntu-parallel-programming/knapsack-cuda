@@ -57,14 +57,14 @@ VJP, so the memory of a step grows as $O(BnC)$ for a batch of $B$ instances.
     \node[cell, fill=black!35] at (b9) {};
     \draw[dep] (a9.south) -- (b9.north);
     \draw[dep] (a5.south east) -- (b9.north west);
-    \node[anchor=south, font=\scriptsize] at (a5.north) {$c-w_i$};
-    \node[anchor=south, font=\scriptsize] at (a9.north) {$c$};
+    \node[anchor=south, font=\footnotesize] at (a5.north) {$c-w_i$};
+    \node[anchor=south, font=\footnotesize] at (a9.north) {$c$};
     \draw[decorate, decoration={brace, mirror, amplitude=3pt}, black!70]
       ($(b0.south west)+(0,-0.06)$) -- ($(b5.south east)+(0,-0.06)$)
-      node[midway, below=3pt, font=\scriptsize] {block 1};
+      node[midway, below=3pt, font=\footnotesize] {block 1};
     \draw[decorate, decoration={brace, mirror, amplitude=3pt}, black!70]
       ($(b6.south west)+(0,-0.06)$) -- ($(b11.south east)+(0,-0.06)$)
-      node[midway, below=3pt, font=\scriptsize] {block 2};
+      node[midway, below=3pt, font=\footnotesize] {block 2};
   \end{tikzpicture}
   \caption{Dependencies of the recursion~\eqref{eq:recursion}. Cell $(i,c)$ reads row $i-1$ at columns
     $c$ and $c-w_i$, so all cells of a row are independent and rows are sequential. L0 to L3 sweep a row
