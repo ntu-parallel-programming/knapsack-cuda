@@ -449,6 +449,12 @@ def _run_group(group, emit, backends, skipper, reference, run_id, max_call_s, me
     finally:
         outputs.clear()
         del inputs, z
+        release = getattr(backend, "release", None)
+        if release is not None:
+            try:
+                release()  # e.g. a captured CUDA graph and its memory pool (torch_graph)
+            except Exception:  # noqa: BLE001 - a broken context is reported by _device_alive below
+                pass
         _safe_release(variant.device)
     # A sticky error swallowed above must stop this process here, not be blamed on the next config.
     if not _device_alive(variant.device):

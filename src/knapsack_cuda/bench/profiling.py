@@ -43,6 +43,8 @@ PROFILE_METRICS = (
     "sm__warps_active.avg.pct_of_peak_sustained_active",
     "lts__t_sector_hit_rate.pct",
     "lts__t_sectors.sum",
+    "sm__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_active",
+    "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active",
     "launch__grid_size",
     "launch__block_size",
     "launch__registers_per_thread",

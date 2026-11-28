@@ -51,6 +51,8 @@ def load_results(root: Path | str = "results") -> tuple[pd.DataFrame, dict[str, 
     df["variant"] = [
         variant_label(b, d, t, th) for b, d, t, th in zip(df["backend"], df["device"], df["dtype"], df["threads"])
     ]
+    # Rows of the follow-up suite (followup_a, followup_b) repeat cases of suites A and B with other variants.
+    df["base_suite"] = df["suite"].astype("string").str.removeprefix("followup_")
     return df, envs
 
 
@@ -128,6 +130,8 @@ PROFILE_PERCENTS = {
     "sm_pct": "sm__throughput.avg.pct_of_peak_sustained_elapsed",
     "occupancy_pct": "sm__warps_active.avg.pct_of_peak_sustained_active",
     "l2_hit_pct": "lts__t_sector_hit_rate.pct",
+    "fp64_pipe_pct": "sm__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_active",
+    "fma_pipe_pct": "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active",
 }
 PROFILE_WEIGHTS = {"l2_hit_pct": "lts__t_sectors.sum"}  # weights other than kernel time
 PROFILE_INPUTS = [
@@ -152,7 +156,8 @@ def load_profile(root: Path | str = "results") -> pd.DataFrame:
     for column in ["batch", "n", "capacity"]:
         df[column] = pd.to_numeric(df[column], errors="coerce").astype("int64")
     for column in PROFILE_METRICS:
-        df[column] = pd.to_numeric(df[column], errors="coerce")
+        # Profiles written before a metric was added have no column for it.
+        df[column] = pd.to_numeric(df[column], errors="coerce") if column in df.columns else float("nan")
     return df
 
 

@@ -18,9 +18,13 @@ CUDA_BACKENDS = ("cuda_v1", "cuda_v2_rows", "cuda_v2_fused", "cuda_v2", "cuda_v3
 MAIN_CUDA_BACKENDS = ("cuda_v1", "cuda_v2", "cuda_v3")
 # The reference implementations.
 BASELINE_BACKENDS = ("numba_ref", "numba_opt", "torch_naive")
-BACKEND_NAMES = (*BASELINE_BACKENDS, *CUDA_BACKENDS)
+# Variants of the follow-up suite: the PyTorch baseline replayed as a CUDA graph, and cuda_v2/cuda_v3
+# with the fixed launch rule that knapsack_layer uses (launch="heuristic") instead of tuned launches.
+EXTRA_BASELINE_BACKENDS = ("torch_graph",)
+EXTRA_CUDA_BACKENDS = ("cuda_v2_heuristic", "cuda_v3_heuristic")
+BACKEND_NAMES = (*BASELINE_BACKENDS, *CUDA_BACKENDS, *EXTRA_BASELINE_BACKENDS, *EXTRA_CUDA_BACKENDS)
 # Backends that run on the GPU when one is available.
-GPU_BACKENDS = ("torch_naive", *CUDA_BACKENDS)
+GPU_BACKENDS = ("torch_naive", *CUDA_BACKENDS, *EXTRA_BASELINE_BACKENDS, *EXTRA_CUDA_BACKENDS)
 
 
 def get_backend(
@@ -62,6 +66,14 @@ def get_backend(
         from knapsack_cuda.backends.cuda_v3 import CudaV3Backend
 
         return CudaV3Backend(device=device, dtype=dtype, threads=threads, **options)
+    if name in ("cuda_v2_heuristic", "cuda_v3_heuristic"):
+        # The fixed launch rule of knapsack_layer, never timed (see cuda_v2 / cuda_v3).
+        base = name.removesuffix("_heuristic")
+        return get_backend(base, device=device, dtype=dtype, threads=threads, launch="heuristic", **options)
+    if name == "torch_graph":
+        from knapsack_cuda.backends.torch_naive import TorchGraphBackend
+
+        return TorchGraphBackend(device=device, dtype=dtype, threads=threads, **options)
     if name == "cuda_v3_emu":
         # Test-only: the cuda_v3 kernel bodies emulated on the CPU (with an emulated grid capacity).
         from knapsack_cuda.backends.cuda_v3 import EmulatedCudaV3Backend
