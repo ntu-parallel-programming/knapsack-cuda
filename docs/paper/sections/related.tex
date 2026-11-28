@@ -1,0 +1,38 @@
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Differentiable selection and optimization layers.} Optimization problems can be embedded as
+layers by differentiating their optimality conditions~\cite{amos2017optnet}, by perturbing the input of a
+solver~\cite{berthet2020perturbed,niepert2021imle}, or by interpolating a blackbox combinatorial
+solver~\cite{vlastelica2020blackbox}. Sorting, ranking and Top-k have dedicated relaxations based on
+regularized optimal transport~\cite{cuturi2019ranking,xie2020topk} and on projections onto the
+permutahedron~\cite{blondel2020sorting}. Smoothing the maximum of a dynamic program gives differentiable
+versions of Viterbi and dynamic time warping~\cite{mensch2018differentiable,cuturi2017softdtw}, and
+Vivier-Ardisson et al.~\cite{vivierardisson2026knapsack} apply this idea to Knapsack and Top-k. These
+operators are used in decision-focused learning, where a model is trained through the solver that
+consumes its predictions~\cite{elmachtoub2022spo,mandi2024dfl,tang2024pyepo}. Our work does not change
+the operators. It makes the existing algorithms fast on GPUs.
+
+\paragraph{Dynamic programming on GPUs.} Boyer et al.~\cite{boyer2012knapsack} solve the 0-1 Knapsack
+problem exactly on a GPU with a row-parallel DP and compress the table that the backtracking needs.
+CUDASW++~\cite{liu2009cudasw} accelerates Smith-Waterman alignment, a DP with an anti-diagonal
+wavefront, for database searches. Differentiable DPs also run on GPUs. The CTC loss of speech
+recognition~\cite{graves2006ctc} is a forward-backward DP with widely used GPU implementations, and
+Torch-Struct~\cite{rush2020torchstruct} expresses many structured DPs as batched semiring operations on
+PyTorch tensors, much like our PyTorch baseline. Our setting differs from these in that the Knapsack DP
+has data-dependent dependencies through the weights, its VJP needs a forward and a backward sweep of its
+own, and its instances range from a few cells per row to a million.
+
+\paragraph{Grid barriers.} Xiao and Feng~\cite{xiao2010barrier} showed that barriers between thread
+blocks on the GPU can replace kernel relaunches for iterative algorithms, including a
+DP. Persistent-thread kernels~\cite{gupta2012persistent} keep all blocks resident for the same reason.
+Cooperative groups~\cite{nvidia2024cuda} provide a supported grid-wide barrier for launches whose blocks
+are all resident, which L4 uses together with an explicit residency check.
+
+\paragraph{Fusion, recomputation and tuning.} Recomputing intermediate values instead of storing them is
+a classical trade-off in automatic differentiation~\cite{griewank2000revolve}. FlashAttention~\cite{dao2022flashattention}
+applies it to attention by fusing the softmax into the matrix products and recomputing it in the
+backward pass, which reduces memory traffic in the same way that L2 avoids the marginal table.
+Empirical autotuning of launch parameters goes back to ATLAS~\cite{whaley1998atlas} and is part of tensor
+compilers such as TVM~\cite{chen2018tvm}. L3 uses a lightweight version that times a few candidates on
+a probe of the actual shape.

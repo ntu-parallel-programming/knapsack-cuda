@@ -1,0 +1,17 @@
+% Generated from results/ by notebooks/evaluation.ipynb. Do not edit.
+\begin{tabular}{@{}llrrrrr@{}}
+    \toprule
+    & & & \multicolumn{3}{c}{Over Numba-Opt} & Over \\
+    \cmidrule(lr){4-6}
+    Workload & Prec. & $N$ & Median & Max & Slower & PyTorch \\
+    \midrule
+    Knapsack A & FP32 & 96 & 22 & 137 & 17\% & 39 \\
+     & FP64 & 87 & 4.8 & 48 & 31\% & 14 \\
+    \midrule
+    Top-k A & FP32 & 105 & 1.5 & 101 & 46\% & 58 \\
+     & FP64 & 105 & 0.51 & 36 & 59\% & 25 \\
+    \midrule
+    Knapsack B & FP32 & 78 & 48 & 230 & 0\% & 35 \\
+     & FP64 & 69 & 16 & 58 & 7\% & 13 \\
+    \bottomrule
+\end{tabular}

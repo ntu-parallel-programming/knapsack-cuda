@@ -140,6 +140,13 @@ PROFILE_INPUTS = [
 ]  # fmt: skip
 
 
+def load_latency(root: Path | str, tag: str) -> dict:
+    """``root/<tag>/latency.json`` (launch and synchronization latency, written by
+    ``scripts/measure_latency.py``), or ``{}`` when it was not measured."""
+    path = Path(root) / tag / "latency.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
 def load_profile(root: Path | str = "results") -> pd.DataFrame:
     """Every ``root/*/profile.csv`` (one row per kernel launch) with a ``device_tag`` column."""
     from knapsack_cuda.bench.profiling import PROFILE_COLUMNS, PROFILE_METRICS

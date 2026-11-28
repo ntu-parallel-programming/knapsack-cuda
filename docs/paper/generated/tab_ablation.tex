@@ -1,0 +1,16 @@
+% Generated from results/ by notebooks/evaluation.ipynb. Do not edit.
+\begin{tabular}{@{}lllrrrrrrrr@{}}
+    \toprule
+    & & & \multicolumn{4}{c}{FP32} & \multicolumn{4}{c}{FP64} \\
+    \cmidrule(lr){4-7} \cmidrule(l){8-11}
+    & Problem & Shape & L1 & L2 & L3 & L4 & L1 & L2 & L3 & L4 \\
+    \midrule
+    S1 & Knapsack & $B=256$, $n=100$, $C=275$ & 1 & 2.7 & 2.7 & 2.4 & 1 & 1.2 & 1.3 & 1.3 \\
+    S2 & Knapsack & $B=1\,024$, $n=250$, $C=687$ & 1 & 2.9 & 4 & 4.1 & 1 & 1.3 & 1.5 & 1.5 \\
+    S3 & Knapsack & $B=32$, $n=1\,000$, $C=2\,750$ & 0.99 & 1.4 & 1.4 & 1.5 & 1 & 0.98 & 1 & 2.8 \\
+    S4 & Top-k & $B=4\,096$, $n=100$, $k=10$ & 1 & 1.9 & 2.4 & 2.4 & 1 & 1.1 & 1.1 & 1.1 \\
+    S5 & Top-k & $B=256$, $n=1\,000$, $k=100$ & 1 & 1.4 & 1.4 & 1.4 & 1 & 1.1 & 1.1 & 1.1 \\
+    S6 & Knapsack & $B=8$, $n=100$, $C=30\,000$ & 0.98 & 1.2 & 1.2 & 6 & 1 & 0.97 & 0.97 & 12 \\
+    S7 & Knapsack & $B=1$, $n=100$, $C=100\,000$ & 0.97 & 1.1 & 1.1 & 28 & 1 & 0.96 & 0.96 & 68 \\
+    \bottomrule
+\end{tabular}

@@ -36,7 +36,9 @@ PALETTE = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6
 # its axis, so identity never rests on colour alone.
 CUDA_RAMP = ["#84b9f3", "#6aabf1", "#519ced", "#338ced", "#1757ac"]
 # Baselines: fixed categorical hues.
-BASELINE_COLORS = {"numba_opt": "#f47230", "torch_naive": "#00b894", "numba_ref": "#f2a600"}
+# torch_graph is a darker step of the torch_naive green, numba_ref a darker yellow than the reference slot,
+# so that every pair of lines in the paper figures passes the colour-vision checks of the palette validator.
+BASELINE_COLORS = {"numba_opt": "#f47230", "torch_naive": "#00b894", "torch_graph": "#008066", "numba_ref": "#d8b200"}
 # Remaining categorical slots for anything else (hashed, so independent of drawing order).
 OTHER_COLORS = ["#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
 BACKEND_ORDER = [*CUDA_BACKENDS, *BASELINE_COLORS]
@@ -251,8 +253,11 @@ def fig_speedup_heatmap(
         return None
     s = speedup(sub, baseline)
     targets = [v for v in _variant_order(s["variant"]) if v != baseline]
-    # GPU variants first: they are the comparison the paper is about.
-    targets = sorted(targets, key=lambda v: _parse(v)[1] == "cpu")[:max_panels]
+    # The first and the last level of our CUDA ladder first (where it starts and where it ends), then the
+    # other GPU variants, then the CPU ones.
+    levels = [b for b in CUDA_BACKENDS if any(_parse(v)[0] == b for v in targets)]
+    ends = {levels[0], levels[-1]} if levels else set()
+    targets = sorted(targets, key=lambda v: (_parse(v)[0] not in ends, _parse(v)[1] == "cpu"))[:max_panels]
     if not targets:
         return None
     batches = sorted(sub["batch"].unique())
@@ -510,7 +515,8 @@ def fig_capacity_scaling(df, tag, env=None, *, suite="b", op="step", regularizer
     ax_m.set_ylabel("Estimated peak memory (GiB)")
     ax_m.set_title(f"Estimated memory ({OP_NAMES[op]}, n = {n_max})")
     if ax_m.lines:
-        ax_m.legend(fontsize=7)
+        # Below the panel, so it never covers the curves or the memory limit labels.
+        ax_m.legend(fontsize=7, loc="upper center", bbox_to_anchor=(0.5, -0.22), ncols=2)
     _figure_legend(fig, variants, extra=[failed_handle] if any_failed else None)
     return fig
 
@@ -591,15 +597,18 @@ LEVEL_TICKS = {"cuda_v2_rows": "rows", "cuda_v2_fused": "fused", "cuda_v2": "v2"
 
 
 def _ablation_bars(table, *, title, ylabel, reference_label, label_values):
-    """Small multiples: one panel per shape, one labelled bar per ladder level, a reference line at 1."""
+    """Small multiples: one panel per shape, one labelled bar per ladder level, a reference line at 1.
+
+    Each panel has its own y scale, so a very large speedup on one shape does not flatten the others.
+    """
     levels = list(table.columns)
     ncols = min(4, len(table))
     nrows = int(np.ceil(len(table) / ncols))
-    top = max(1.2, float(np.nanmax(table.to_numpy(dtype=float))) * 1.22)
-    fig, axes = plt.subplots(nrows, ncols, figsize=(1.85 * ncols + 0.6, 2.05 * nrows + 1.0), sharey=True,
-                             squeeze=False)  # fmt: skip
+    fig, axes = plt.subplots(nrows, ncols, figsize=(1.85 * ncols + 0.6, 2.05 * nrows + 1.0), squeeze=False)
     x = np.arange(len(levels))
     for ax, (shape, row) in zip(axes.flat, table.iterrows()):
+        values = row.to_numpy(dtype=float)
+        top = max(1.2, float(np.nanmax(values)) * 1.22) if np.isfinite(values).any() else 1.2
         for xi, level in zip(x, levels):
             value = row[level]
             if not np.isfinite(value):
