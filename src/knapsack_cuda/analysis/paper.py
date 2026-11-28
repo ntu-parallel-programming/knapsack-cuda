@@ -600,6 +600,9 @@ def paper_numbers(
                     nums.put(f"prof.{sid}.l3.fp64pipe", fmt_pct(row["fp64_pipe_pct"]), f"{sid.upper()} cuda_v2 FP64: FP64 pipe busy, % of active cycles")
                     nums.put(f"prof.{sid}.l3.sm", fmt_pct(row["sm_pct"]) if row["sm_pct"] >= 1 else fmt_x(row["sm_pct"]),
                              f"{sid.upper()} cuda_v2 FP64: SM throughput % of peak")  # fmt: skip
+            pipes = [nums[f"prof.{sid}.l3.fp64pipe"][0] for sid in ("s6", "s7") if f"prof.{sid}.l3.fp64pipe" in nums]
+            if pipes:
+                nums.put("prof.s67.l3.fp64pipe.min", min(pipes, key=float), "S6 and S7 cuda_v2 FP64: smaller FP64 pipe busy %")
         v3 = summary[summary["backend"] == "cuda_v3"]
         if not v3.empty:
             nums.put("lat.stepkernels", str(int(v3["kernels"].min())), "kernels of one cuda_v3 step without grid launches (profile)")
