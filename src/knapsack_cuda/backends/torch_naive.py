@@ -257,8 +257,9 @@ class TorchGraphBackend(TorchNaiveBackend):
     """
 
     name = "torch_graph"
-    # The eager step plus the graph's private memory pool.
-    RESIDENT_TABLES = {**TorchNaiveBackend.RESIDENT_TABLES, "step": 7.5}
+    # The warm-up memory is freed before capture and the capture reuses freed blocks in its private pool, so
+    # the peak is the eager peak (measured 5.0 to 5.8 tables for torch_naive's step).
+    RESIDENT_TABLES = TorchNaiveBackend.RESIDENT_TABLES
 
     def __init__(self, device: str = "cpu", dtype: str = "float64", threads: int | None = None, graph_factory=None):
         if device != "cuda" and graph_factory is None:
@@ -274,6 +275,7 @@ class TorchGraphBackend(TorchNaiveBackend):
             cached[0] is inputs.theta and cached[1] is inputs.weights and cached[2] is z
             and cached[3] == regularizer and cached[4] == gamma
         ):  # fmt: skip
+            cached = None  # drop every reference to the old graph so its memory pool is freed before capture
             self.release()
             eager = super().step
             graph = self._graph_factory(lambda: eager(inputs, z, regularizer, gamma))

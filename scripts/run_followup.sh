@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Follow-up experiments for the paper (about 1.5 hours on the RTX 4090):
+# Follow-up experiments for the paper (about two hours on the RTX 4090):
 #   * Numba-Opt with more thread counts (FP32: 1, 8, 12, FP64: 8, 12),
 #   * the PyTorch baseline replayed as a CUDA graph (torch_graph),
 #   * cuda_v2 and cuda_v3 with the fixed launch rule of knapsack_layer (launch="heuristic"),

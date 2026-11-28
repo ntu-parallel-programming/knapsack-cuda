@@ -179,3 +179,61 @@ def test_measure_latency_script_exits_without_gpu(tmp_path, monkeypatch, capsys)
     assert module.main(["--out", str(tmp_path)]) == 1
     assert "no CUDA device" in capsys.readouterr().err
     assert not list(tmp_path.rglob("latency.json"))
+
+
+def test_release_failure_does_not_escape_the_runner(tmp_path, monkeypatch):
+    """A release that raises (as on a broken CUDA context) must not replace the error of the group."""
+
+    class Broken(TorchGraphBackend):
+        def step(self, *args, **kwargs):
+            raise RuntimeError("step failed")
+
+        def release(self):
+            raise RuntimeError("release failed")
+
+    monkeypatch.setattr(runner, "get_backend", lambda name, **kw: Broken(device="cpu", dtype=kw["dtype"],
+                                                                         graph_factory=FakeGraph))  # fmt: skip
+    case = next(c for c in build_suite("followup", gpu_device="cuda", max_threads=20)
+                if c.variant.backend == "torch_graph" and c.batch == 1 and c.n == 10)  # fmt: skip
+    case = case.__class__(**{**case.__dict__, "variant": case.variant.__class__("torch_graph", "cpu", "float64", None)})
+    out = tmp_path / "followup.csv"
+    runner.run_cases([case], out, resume=False, max_call_s=60, mem_fraction=0.8, min_total_s=0.0, run_id="r",
+                     log=lambda *_: None)  # fmt: skip
+    rows = list(csv.DictReader(open(out, newline="")))
+    assert [r["status"] for r in rows] == ["error"]
+    assert "step failed" in rows[0]["error"]
+
+
+def test_new_capture_starts_after_the_old_graph_is_gone(graph_backend):
+    import weakref
+
+    inputs, z = _inputs(graph_backend)
+    graph_backend.step(inputs, z, "shannon", 5.0)
+    old = weakref.ref(graph_backend._cached[5])
+    alive_during_capture = []
+
+    def factory(fn):
+        alive_during_capture.append(old() is not None)
+        return FakeGraph(fn)
+
+    graph_backend._graph_factory = factory
+    other, z2 = _inputs(graph_backend, seed=1)
+    graph_backend.step(other, z2, "shannon", 5.0)
+    assert alive_during_capture == [False]
+
+
+def test_load_results_adds_the_base_suite(tmp_path):
+    from knapsack_cuda.analysis.load import load_results
+    from knapsack_cuda.bench.runner import CSV_COLUMNS
+
+    out = tmp_path / "gpu"
+    out.mkdir()
+    (out / "env.json").write_text("{}")
+    for name, suite in (("suite_a.csv", "a"), ("followup.csv", "followup_a")):
+        with open(out / name, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
+            writer.writeheader()
+            writer.writerow({c: "" for c in CSV_COLUMNS} | {"suite": suite, "backend": "numba_opt", "device": "cpu",
+                             "dtype": "float32", "threads": "1", "status": "ok", "median_ms": "1"})  # fmt: skip
+    df, _ = load_results(tmp_path)
+    assert sorted(zip(df["suite"], df["base_suite"])) == [("a", "a"), ("followup_a", "a")]

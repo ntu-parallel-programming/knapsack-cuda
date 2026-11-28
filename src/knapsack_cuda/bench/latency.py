@@ -10,15 +10,22 @@ from __future__ import annotations
 import statistics
 import time
 
+# GPU cycles to spin before a burst, so that the whole burst is queued before the device reaches it
+# (tens of milliseconds at the RTX 4090's clocks, far longer than issuing the burst).
+SPIN_CYCLES = 100_000_000
+
 
 def measure_launch_latency(repeats: int = 200, burst: int = 1000) -> dict:
-    """Times in microseconds (medians over ``repeats``), or ``{"available": False}`` without a GPU.
+    """Times in microseconds (medians), or ``{"available": False, ...}`` without a GPU.
 
-    * ``sync_us``: ``torch.cuda.synchronize()`` with nothing queued, measured on the host.
-    * ``launch_sync_us``: one tiny kernel launch followed by a synchronization, measured on the host.
-    * ``launch_us``: time per kernel of ``burst`` tiny kernels launched back to back, on the host clock
-      (the CPU cost of issuing a launch, the kernels themselves take far less).
-    * ``kernel_gap_us``: the same burst on the GPU clock (CUDA events), i.e. the device time per tiny kernel.
+    * ``sync_us``: ``torch.cuda.synchronize()`` with nothing queued, on the host clock.
+    * ``launch_sync_us``: one tiny PyTorch op (a one-element add) followed by a synchronization, on the
+      host clock: the fixed cost of the smallest possible GPU step.
+    * ``issue_us``: host time to issue one tiny PyTorch op (dispatcher plus kernel launch), from bursts of
+      ``burst`` ops.
+    * ``kernel_us``: device time per tiny kernel when the burst is already queued (the GPU is kept busy
+      by a spin kernel while the host issues the burst), from CUDA events.
+    * ``graph_kernel_us``: device time per tiny kernel when the same burst is replayed from a CUDA graph.
     """
     try:
         import torch
@@ -43,21 +50,44 @@ def measure_launch_latency(repeats: int = 200, burst: int = 1000) -> dict:
         x.add_(1.0)
         torch.cuda.synchronize()
 
+    def burst_ops():
+        for _ in range(burst):
+            x.add_(1.0)
+
+    def device_per_kernel(run_burst) -> float:
+        start_event, end_event = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        torch.cuda.synchronize()
+        torch.cuda._sleep(SPIN_CYCLES)  # keep the GPU busy until the burst is queued
+        start_event.record()
+        run_burst()
+        end_event.record()
+        torch.cuda.synchronize()
+        return start_event.elapsed_time(end_event) * 1e3 / burst
+
     sync_us = host_median(torch.cuda.synchronize)
     launch_sync_us = host_median(launch_sync)
 
-    host, device = [], []
-    for _ in range(max(1, repeats // 20)):
-        start_event, end_event = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    rounds = max(3, repeats // 20)
+    issue = []
+    for _ in range(rounds):
         torch.cuda.synchronize()
         start = time.perf_counter_ns()
-        start_event.record()
-        for _ in range(burst):
-            x.add_(1.0)
-        end_event.record()
-        host.append((time.perf_counter_ns() - start) / 1e3 / burst)
+        burst_ops()
+        issue.append((time.perf_counter_ns() - start) / 1e3 / burst)
         torch.cuda.synchronize()
-        device.append(start_event.elapsed_time(end_event) * 1e3 / burst)
+    kernel = [device_per_kernel(burst_ops) for _ in range(rounds)]
+
+    graph = torch.cuda.CUDAGraph()
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        burst_ops()
+    torch.cuda.current_stream().wait_stream(stream)
+    torch.cuda.synchronize()
+    with torch.cuda.graph(graph):
+        burst_ops()
+    graph_kernel = [device_per_kernel(graph.replay) for _ in range(rounds)]
+
     return {
         "available": True,
         "gpu_name": torch.cuda.get_device_name(0),
@@ -65,6 +95,7 @@ def measure_launch_latency(repeats: int = 200, burst: int = 1000) -> dict:
         "burst": burst,
         "sync_us": sync_us,
         "launch_sync_us": launch_sync_us,
-        "launch_us": statistics.median(host),
-        "kernel_gap_us": statistics.median(device),
+        "issue_us": statistics.median(issue),
+        "kernel_us": statistics.median(kernel),
+        "graph_kernel_us": statistics.median(graph_kernel),
     }
