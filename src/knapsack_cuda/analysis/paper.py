@@ -474,7 +474,7 @@ def paper_numbers(
         row = _one(best, **sel)
         return (float(row["cpu_ms"]), int(row["cpu_threads"])) if row is not None else (math.nan, 0)
 
-    for batch, n in ((256, 100), (1, 10), (4096, 100)):
+    for batch, n in ((256, 100), (1, 10), (1, 100), (4096, 100)):
         key = f"ex.{batch}.{n}"
         for dtype in ("float32", "float64"):
             p = PRECISION[dtype].lower()
@@ -751,7 +751,9 @@ def table_ablation(df: pd.DataFrame, tag: str) -> str:
             for backend in CUDA_BACKENDS[1:]:
                 value = row[backend] if row is not None and backend in row.index else math.nan
                 cells.append(fmt_x(value))
-        rest = rest.replace(" ", ", ").replace("=", " = ")
+        constraint, batch, n, capacity = ABLATION_SHAPES[shapes.index(shape)]
+        last = "k" if constraint == "topk" else "C"
+        rest = f"$B={fmt_int(batch)}$, $n={fmt_int(n)}$, ${last}={fmt_int(capacity)}$"
         sid = SHAPE_IDS[ABLATION_SHAPES[shapes.index(shape)]]
         lines.append(f"    {sid} & {kind} & {rest} & " + " & ".join(cells) + " \\\\")
     levels = " & ".join(LEVELS[b] for b in CUDA_BACKENDS[1:])
@@ -1061,11 +1063,13 @@ def fig_profile(df, profile, tag):
             ax_s.scatter(rows["dram_pct"], rows["sm_pct"], marker=LEVEL_MARKER[backend], s=22, zorder=3,
                          facecolors=color if dtype == "float32" else "white", edgecolors=color, linewidths=0.9)  # fmt: skip
     s7 = ABLATION_SHAPES[-1]
-    for backend in ("cuda_v2", "cuda_v3"):
+    # Labels of the single wide instance in the empty lower right corner, joined to the markers by leader lines.
+    for backend, place in (("cuda_v2", (0.6, 0.06)), ("cuda_v3", (0.6, 0.18))):
         row = _one(summary, backend=backend, dtype="float32", constraint=s7[0], batch=s7[1], n=s7[2], capacity=s7[3])
         if row is not None:
-            ax_s.annotate(f"S7, {LEVELS[backend]}", (row["dram_pct"], row["sm_pct"]), xytext=(6, 4),
-                          textcoords="offset points", fontsize=8, color=TEXT)  # fmt: skip
+            ax_s.annotate(f"S7, {LEVELS[backend]}, FP32", (row["dram_pct"], row["sm_pct"]), xytext=place,
+                          textcoords="axes fraction", fontsize=8, color=TEXT, va="center", ha="left",
+                          arrowprops={"arrowstyle": "-", "color": MUTED, "linewidth": 0.6, "shrinkB": 3})  # fmt: skip
     ax_s.set_xlabel("DRAM throughput (% of peak)")
     ax_s.set_ylabel("SM throughput (% of peak)")
     ax_s.set_xlim(0, 100)
