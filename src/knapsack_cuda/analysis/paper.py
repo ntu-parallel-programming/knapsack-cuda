@@ -789,8 +789,29 @@ def table_accuracy(nums: Numbers) -> str:
 
 
 # -- figures ------------------------------------------------------------------------------------
+# "savefig.bbox": "standard" keeps the figure at exactly COLUMN or PAGE inches. A tight bounding box would
+# make it slightly wider, and LaTeX would then scale its 8 pt text below 8 pt.
 PAPER_RC = {"font.size": 8, "axes.titlesize": 8, "axes.labelsize": 8, "legend.fontsize": 8,
-            "xtick.labelsize": 8, "ytick.labelsize": 8, "lines.linewidth": 1.2, "lines.markersize": 3.5}  # fmt: skip
+            "xtick.labelsize": 8, "ytick.labelsize": 8, "lines.linewidth": 1.2, "lines.markersize": 3.5,
+            "savefig.bbox": "standard"}  # fmt: skip
+
+
+def _plain(value: float, _pos=None) -> str:
+    """Tick label without exponents (whose superscripts would print below 8 pt): 0.01, 10, 1000, 10k, 1M."""
+    if value >= 1e6:
+        return f"{value / 1e6:g}M"
+    if value >= 1e4:
+        return f"{value / 1e3:g}k"
+    return f"{value:g}"
+
+
+def _log_axes(ax, x: bool = True, y: bool = True) -> None:
+    """Log scales with plain major labels and no minor labels."""
+    for use, axis, set_scale in ((x, ax.xaxis, ax.set_xscale), (y, ax.yaxis, ax.set_yscale)):
+        if use:
+            set_scale("log")
+            axis.set_major_formatter(plt.FuncFormatter(_plain))
+            axis.set_minor_formatter(plt.NullFormatter())
 
 
 # Marker per implementation, so that lines of similar colour (the two CPU codes, the two PyTorch
@@ -843,8 +864,7 @@ def fig_step_vs_n(df, tag, batches=(1, 256, 4096)):
             line = panel[(panel["backend"] == backend) & (panel["dtype"] == dtype)].sort_values("n")
             if not line.empty:
                 ax.plot(line["n"], line["median_ms"], **_style(backend, dtype))
-        ax.set_xscale("log")
-        ax.set_yscale("log")
+        _log_axes(ax)
         ax.set_title(f"B = {batch}")
         ax.set_xlabel("Number of items n")
     axes[0, 0].set_ylabel("Step time (ms)")
@@ -916,8 +936,7 @@ def fig_capacity(df, tag, env, batch=1):
             line = panel[(panel["backend"] == backend) & (panel["dtype"] == dtype)].sort_values("capacity")
             if not line.empty:
                 ax.plot(line["capacity"], line["median_ms"], **_style(backend, dtype))
-        ax.set_xscale("log")
-        ax.set_yscale("log")
+        _log_axes(ax)
         ax.set_title(f"n = {n}, B = {batch}")
         ax.set_xlabel("Capacity C")
     axes[0, 0].set_ylabel("Step time (ms)")
@@ -928,8 +947,7 @@ def fig_capacity(df, tag, env, batch=1):
         line = line.sort_values("capacity")
         if not line.empty and line["est_table_bytes"].notna().any():
             ax_m.plot(line["capacity"], line["est_table_bytes"] / 2**30, **{**_style(backend, dtype), "marker": None})
-    ax_m.set_xscale("log")
-    ax_m.set_yscale("log")
+    _log_axes(ax_m)
     limit = (env or {}).get("gpu_memory_bytes")
     if limit:
         low, high = ax_m.get_ylim()

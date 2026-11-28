@@ -138,6 +138,18 @@ def test_write_paper_artifacts_is_deterministic(data, tmp_path):
     ]  # fmt: skip
     for a, b in zip(sorted(first), sorted(second)):
         assert a.read_bytes() == b.read_bytes(), a.name
+    # Figures keep their print width exactly, so LaTeX does not scale their 8 pt text down.
+    for path in first:
+        if path.suffix == ".pdf":
+            box = re.search(rb"/MediaBox \[\s*0 0 ([0-9.]+) ([0-9.]+)\s*\]", path.read_bytes())
+            assert box, path.name
+            assert float(box.group(1)) / 72 == pytest.approx(paper.PAGE) or float(box.group(1)) / 72 == pytest.approx(
+                paper.COLUMN), path.name
+
+
+def test_plain_tick_labels():
+    assert [paper._plain(v) for v in (0.01, 1, 10, 1000, 10_000, 100_000, 1_000_000)] == [
+        "0.01", "1", "10", "1000", "10k", "100k", "1M"]  # fmt: skip
 
 
 def test_figures_are_print_size(data):
