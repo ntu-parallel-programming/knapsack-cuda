@@ -9,10 +9,11 @@ recursion compares skipping item $i$ with taking it~\cite{martello1990knapsack}.
 et al.~\cite{vivierardisson2026knapsack} replace its maximum by a smoothed maximum $\maxo$ defined by a
 strictly convex regularizer $\Omega$ on the two-point simplex:
 \begin{equation}
-  V[i,c] = \maxo\bigl(\theta_i + V[i-1,c-w_i],\; V[i-1,c]\bigr) \quad\text{if } w_i \le c,
+  V[i,c] = \maxo\bigl(\theta_i + V[i-1,c-w_i],\, V[i-1,c]\bigr)
   \label{eq:recursion}
 \end{equation}
-and $V[i,c]=V[i-1,c]$ if $w_i>c$, for $i=1,\dots,n$ and $c=0,\dots,C$, starting from $V[0,\cdot]=0$. The smoothed optimal value is
+for $w_i\le c$ and $V[i,c]=V[i-1,c]$ otherwise, for $i=1,\dots,n$ and $c=0,\dots,C$, starting from
+$V[0,\cdot]=0$. The smoothed optimal value is
 $V[n,C]$, and the operator is its gradient $y=\nabla_\theta V[n,C]\in[0,1]^n$, a relaxed selection
 mask. The quantity $Q[i,c]=\partial V[i,c]/\partial\theta_i$ is the weight that cell $(i,c)$ gives to
 taking item $i$. With Shannon entropy, $\maxo$ is a log-sum-exp with temperature $\gamma$ and $Q$ is a
@@ -83,5 +84,6 @@ instances. The backward sweeps read row $i+1$ at columns $c$ and $c+w_{i+1}$ and
 structure in reverse. The total work of a step is $O(BnC)$ with $O(n)$ dependent steps. Two properties
 shape the GPU design. First, the per-row parallelism $B(C+1)$ ranges in
 our benchmarks over almost seven orders of magnitude, from a single Top-k instance with two columns
-($C=k=1$) to thousands of instances with thousands of columns or a single capacity of one million. Second, the sweeps read and write whole tables, so their cost is dominated by memory
-traffic unless the tables are avoided.
+($C=k=1$) to thousands of instances with thousands of columns or a single capacity of one million. Second, the sweeps read and write whole tables, so in FP32 their cost is dominated by
+memory traffic unless the tables are avoided. On a GPU with little FP64 throughput, FP64 steps are limited
+by arithmetic instead (Section~\ref{sec:counters}).

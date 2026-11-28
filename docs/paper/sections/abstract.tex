@@ -7,15 +7,15 @@ present five successive CUDA implementations of the sweeps. Each adds one optimi
 memory, reductions fused into the sweeps with recomputation instead of stored tables, one warp per
 instance with tuned launches for narrow rows, and several thread blocks per instance with cooperative
 grid synchronization for wide rows. On an RTX~4090 and with tuned launches, a single-precision training
-step of the Knapsack layer has a median speedup of \pn{a.knap.l4.fp32.median}\x and a maximum of
-\pn{a.knap.l4.fp32.max}\x over the fastest measured run of a tuned multi-threaded CPU implementation, and
-a median of \pn{b.knap.l4.fp32.median}\x for one or eight instances with capacities from $10^3$ to
-$10^6$. It is a median of \pn{a.knap.l4pt.fp32.median}\x faster than a PyTorch implementation of the
-same sweeps, even when that implementation is replayed as a CUDA graph. The fixed launch rule that the
-layer uses by default is a median of \pn{heur.l4.median}\x slower than tuned launches on steps of at
-least a millisecond. Hardware counters show that fusing the reductions cuts the DRAM traffic of a
-single-precision step to \pn{prof.dram.l2.fp32.min} to \pn{prof.dram.l2.fp32.max} times that of the first
-implementation, and that splitting a single wide instance over many blocks raises its SM throughput from
-\pn{prof.b1.l3.sm}\% to \pn{prof.b1.l4.sm}\%. The GPU does not always win. It is slower than the CPU for
+step of the Knapsack layer has a median speedup of \pn{a.knap.l4.fp32.median}\x over the fastest measured
+run of a tuned multi-threaded CPU implementation for batches of 1 to 4096 instances, and of
+\pn{b.knap.l4.fp32.median}\x for one or eight instances with capacities from $10^3$ to $10^6$. In double
+precision, which this consumer GPU executes slowly, the first median is \pn{a.knap.l4.fp64.median}\x. The
+final implementation is also a median of \pn{a.knap.l4pt.fp32.median}\x faster than a PyTorch
+implementation of the same sweeps, even when that implementation is replayed as a CUDA graph. The fixed
+launch rule that the layer uses by default is a median of \pn{heur.l4.median}\x slower than tuned launches
+on steps of at least a millisecond. Hardware counters show that fusing the reductions cuts the DRAM
+traffic of a single-precision step to \pn{prof.dram.l2.fp32.min} to \pn{prof.dram.l2.fp32.max} times that
+of the first implementation. The GPU does not always win. It is slower than the CPU for
 small batches of short instances, where launch latency dominates, and for Top-k selection, whose rows have
 only $k+1$ columns, in \pn{a.topk.l4.fp32.slow}\% of the single-precision cases.

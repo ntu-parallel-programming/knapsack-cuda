@@ -3,8 +3,7 @@
 
 We parallelized the smoothed dynamic programs behind differentiable Knapsack and Top-k operators on a
 GPU, with five successive implementations that show which decisions matter. Fusing the reductions into the
-sweeps and recomputing the marginals cut the DRAM traffic and the memory of a training step. Warp groups
-and tuned launches use the memory bandwidth better. Splitting one instance over several thread blocks
+sweeps and recomputing the marginals cut the DRAM traffic and the memory of a training step. Warp groups avoid idle threads on narrow rows, and tuned launches raise the achieved DRAM bandwidth. Splitting one instance over several thread blocks
 with grid synchronization makes a single wide instance \pn{abl.s7.l4l3.fp32}\x faster than one block per
 instance in FP32. With tuned launches, on an
 RTX~4090, the median speedup of an FP32 training step of the Knapsack layer over the fastest measured CPU
@@ -21,11 +20,13 @@ results use tuned launches, whose tuning time we did not measure. The fixed rule
 default is a median of \pn{heur.l4.median}\x slower for L4 and up to \pn{heur.worst.ratio}\x slower on
 wide FP64 rows. Steps shorter than a millisecond vary by tens of percent between measurements, even with
 the same launch, so comparisons of short steps, in particular across our two runs, are uncertain at that
-level. The CPU baseline takes the fastest of runs from both days, which favours the CPU. Numba-Opt stores all tables like the reference, and a CPU
+level. The CPU baseline takes the fastest of runs from both days, which favors the CPU. The CPU code
+also allocates new tables in every call while the GPU code reuses cached memory, and we did not measure
+how much of the CPU time, or of its limited thread scaling, this explains. Numba-Opt stores all tables like the reference, and a CPU
 version of the fusion of L2 would narrow the gap. We replayed PyTorch as a CUDA graph but did not evaluate
 compilers such as \texttt{torch.compile}~\cite{ansel2024pytorch2}, which can also fuse its kernels. Two
-tables of size $O(BnC)$ remain during the VJP, and sampling uses the L0 kernel at every level and was not
-evaluated.
+tables of size $O(BnC)$ remain during the VJP, and sampling, which uses the L0 kernel at every level,
+was measured but is not analyzed here.
 
 \paragraph{Future work.} Checkpointing a few rows and recomputing the rest would bring the memory of the
 VJP below $O(BnC)$. Replaying the kernels of an L4 step from a CUDA graph would target the launch latency
