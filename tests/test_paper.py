@@ -10,7 +10,7 @@ matplotlib.use("Agg")
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
-from paper_data import PROFILE_ENV, synthetic_profile, synthetic_results  # noqa: E402
+from paper_data import LATENCY, PROFILE_ENV, synthetic_profile, synthetic_results  # noqa: E402
 
 from knapsack_cuda.analysis import paper  # noqa: E402
 
@@ -43,6 +43,45 @@ def test_cpu_best_takes_the_faster_thread_count_per_precision(data):
     many = best[(best["suite"] == "a") & (best["batch"] == 256)]
     assert set(one["cpu_threads"]) == {1} and set(many["cpu_threads"]) == {20}
     assert set(best["dtype"]) == {"float32", "float64"}
+
+
+def test_cpu_best_counts_the_followup_thread_counts(data):
+    df, _, _ = data
+    best = paper.cpu_best(df, "rtx4090")
+    assert not best["suite"].str.startswith("followup").any()
+    few = best[(best["suite"] == "b") & (best["batch"] == 8)]
+    assert set(few["cpu_threads"]) == {12}
+    # Without the base_suite column (results loaded before the follow-up), the suite name decides.
+    assert paper.cpu_best(df.drop(columns="base_suite"), "rtx4090").equals(best)
+
+
+def test_pair_speedups_over_several_backends_take_the_fastest(data):
+    df, _, _ = data
+    both = paper.pair_speedups(df, "rtx4090", "cuda_v3", paper.PYTORCH)
+    graph = paper.pair_speedups(df, "rtx4090", "cuda_v3", "torch_graph")
+    assert len(both) == len(graph)
+    assert np.allclose(both.sort_values(paper.CASE + ["dtype"])["speedup"].to_numpy(),
+                       graph.sort_values(paper.CASE + ["dtype"])["speedup"].to_numpy())  # fmt: skip
+    assert {"backend_config", "over_config"} <= set(both.columns)
+
+
+def test_followup_numbers(data):
+    df, envs, profile = data
+    nums = paper.paper_numbers(df, envs["rtx4090"], profile, PROFILE_ENV, "rtx4090", latency=LATENCY)
+    v = {k: val for k, (val, _) in nums.items()}
+    assert v["pt.graphx.fp32.median"] == "4"
+    assert v["heur.l3.median"] == "1" and v["heur.l3.same"] == "100"
+    assert v["heur.l4.max"] == "3" and v["heur.worst.suite"] == "B" and v["heur.worst.batch"] == "1"
+    assert (v["heur.worst.fixed.blocks"], v["heur.worst.fixed.threads"]) == ("8", "1024")
+    assert (v["heur.worst.tuned.blocks"], v["heur.worst.tuned.threads"]) == ("64", "256")
+    assert v["rule.gridmin"] == "8\\,192" and v["rule.cols"] == "4\\,096"
+    assert v["cpu.counts.fp64"] == "1, 8, 12 and 20"
+    assert v["cpu.large.b.threads"] == "1"
+    assert v["lat.launchsync"] == "27" and v["lat.graph"] == "0.92" and v["lat.graphx"] == "6.8"
+    assert v["prof.fp64.pipe.max"] == "80" and v["prof.fp32.pipe64.max"] == "0"
+    assert v["cases.followup"] == paper.fmt_int(df["suite"].str.startswith("followup").sum())
+    # Without latency.json the latency numbers are simply missing.
+    assert "lat.sync" not in paper.paper_numbers(df, envs["rtx4090"], profile, PROFILE_ENV, "rtx4090")
 
 
 def test_gpu_speedups_compare_the_same_precision(data):
@@ -87,8 +126,8 @@ def test_tables_are_tabulars(data):
 
 def test_write_paper_artifacts_is_deterministic(data, tmp_path):
     df, envs, profile = data
-    first = paper.write_paper_artifacts(df, envs, profile, PROFILE_ENV, "rtx4090", tmp_path / "one")
-    second = paper.write_paper_artifacts(df, envs, profile, PROFILE_ENV, "rtx4090", tmp_path / "two")
+    first = paper.write_paper_artifacts(df, envs, profile, PROFILE_ENV, "rtx4090", tmp_path / "one", latency=LATENCY)
+    second = paper.write_paper_artifacts(df, envs, profile, PROFILE_ENV, "rtx4090", tmp_path / "two", latency=LATENCY)
     names = sorted(p.relative_to(tmp_path / "one").as_posix() for p in first)
     assert names == [
         "figures/capacity.pdf", "figures/cpu_scaling.pdf", "figures/profile.pdf",

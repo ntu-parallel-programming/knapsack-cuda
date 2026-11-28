@@ -2,7 +2,9 @@
 
 Times follow simple rules so tests can predict speedups: the CPU baseline takes ``B * n * C / 1e6`` ms
 with 20 threads (FP64) and less in FP32, the GPU levels are faster by fixed factors, and a few cases
-are OOM or slower on the GPU, as in the real run.
+are OOM or slower on the GPU, as in the real run. The follow-up suite adds Numba-Opt with 8 and 12
+threads (12 threads win for B = 8), PyTorch as a CUDA graph (4x faster than eager), and L3 and L4 with
+the fixed launch rule (L4 3x slower on single instances of suite B, where the tuner picks more blocks).
 """
 
 from __future__ import annotations
@@ -27,6 +29,9 @@ ENV = {
     "git_commit": "3d64c98", "runs": [],
 }  # fmt: skip
 PROFILE_ENV = {"ncu_version": "2024.3.2.0", "clock_control": "base", "gpu_name": "NVIDIA GeForce RTX 4090"}
+LATENCY = {"available": True, "gpu_name": "NVIDIA GeForce RTX 4090", "sync_us": 1.8, "launch_sync_us": 27.0,
+           "issue_us": 5.4, "kernel_us": 6.3, "graph_kernel_us": 0.92}  # fmt: skip
+REGULARIZERS = ("shannon", "gini", "tsallis")
 
 
 def _capacity(constraint: str, n: int) -> int:
@@ -49,10 +54,23 @@ def _row(suite, backend, device, dtype, threads, constraint, reg, op, batch, n, 
 
 def _cpu_ms(batch, n, capacity, dtype, threads):
     work = batch * n * capacity / 1e6
-    ms = work if threads == 20 else work * 6.0  # 20 threads about 6x faster than 1
+    ms = {1: work * 6.0, 8: work * 1.4, 12: work * 1.2, 20: work}[threads]  # 20 threads about 6x faster than 1
     if batch == 1 and threads == 1:
         ms = work * 0.5  # one instance: the single thread wins
+    if batch == 8 and threads == 12:
+        ms = work * 0.8  # a few wide instances: 12 threads beat 20
     return ms * (0.7 if dtype == "float32" else 1.0) + 0.01
+
+
+def _gpu_ms(backend, batch, n, capacity, dtype):
+    base = _cpu_ms(batch, n, capacity, dtype, 20)
+    factor = GPU_FACTORS[backend] * (0.25 if batch == 1 and backend != "cuda_v3" else 1.0)
+    return base / factor + 0.05
+
+
+def _launch(backend, suite, batch):
+    """Launch of the tuned levels: a grid of 64 blocks for single instances of suite B."""
+    return "grid64x256 rows=global" if backend == "cuda_v3" and suite == "b" and batch == 1 else "block256 rows=shared"
 
 
 def suite_rows(suite: str, shapes) -> list[dict]:
@@ -67,15 +85,35 @@ def suite_rows(suite: str, shapes) -> list[dict]:
                 rows.append(_row(suite, "numba_ref", "cpu", "float64", threads, constraint, reg, op, batch, n, capacity, ms))
         for backend in ("torch_naive", "cuda_v1", "cuda_v2", "cuda_v3"):
             for dtype in ("float32", "float64"):
-                base = _cpu_ms(batch, n, capacity, dtype, 20)
-                factor = GPU_FACTORS[backend] * (0.25 if batch == 1 and backend != "cuda_v3" else 1.0)
-                ms = base / factor + 0.05
+                ms = _gpu_ms(backend, batch, n, capacity, dtype)
                 oom = backend == "cuda_v1" and batch == 4096 and n == 1000
                 errs = dict(max_abs_err_value=1e-12 if dtype == "float64" else 1e-5,
                             max_abs_err_y=1e-13 if dtype == "float64" else 1e-6,
                             max_abs_err_vjp=(5e-2 if reg == "gini" else 1e-9) if dtype == "float64" else 1e-4)  # fmt: skip
                 rows.append(_row(suite, backend, "cuda", dtype, pd.NA, constraint, reg, op, batch, n, capacity, ms,
-                                 status="oom_predicted" if oom else "ok", **errs))  # fmt: skip
+                                 status="oom_predicted" if oom else "ok", backend_config=_launch(backend, suite, batch),
+                                 **errs))  # fmt: skip
+    return rows
+
+
+def followup_rows(suite: str, shapes) -> list[dict]:
+    """The follow-up suite: the steps of ``suite`` with more CPU thread counts, PyTorch graphs and fixed launches."""
+    rows = []
+    label = f"followup_{suite}"
+    for (constraint, batch, n, capacity), reg in itertools.product(shapes, REGULARIZERS):
+        for dtype, threads in itertools.product(("float32", "float64"), (8, 12)):
+            ms = _cpu_ms(batch, n, capacity, dtype, threads)
+            rows.append(_row(label, "numba_opt", "cpu", dtype, threads, constraint, reg, "step", batch, n, capacity, ms))
+        for dtype in ("float32", "float64"):
+            eager = _gpu_ms("torch_naive", batch, n, capacity, dtype)
+            rows.append(_row(label, "torch_graph", "cuda", dtype, pd.NA, constraint, reg, "step", batch, n, capacity,
+                             eager / 4, backend_config="cuda_graph"))  # fmt: skip
+            for tuned in ("cuda_v2", "cuda_v3"):
+                ms = _gpu_ms(tuned, batch, n, capacity, dtype)
+                wide = tuned == "cuda_v3" and suite == "b" and batch == 1
+                rows.append(_row(label, f"{tuned}_heuristic", "cuda", dtype, pd.NA, constraint, reg, "step", batch, n,
+                                 capacity, ms * 3 if wide else ms,
+                                 backend_config="grid8x1024 rows=global" if wide else _launch(tuned, suite, batch)))  # fmt: skip
     return rows
 
 
@@ -108,7 +146,9 @@ def synthetic_results() -> tuple[pd.DataFrame, dict]:
     shapes_a = [(c, b, n, _capacity(c, n)) for c in ("knapsack", "topk") for b in BATCHES for n in ITEMS]
     shapes_b = [("knapsack", b, n, c) for b in (1, 8) for n in (100, 1000) for c in (1_000, 100_000, 1_000_000)]
     rows = suite_rows("a", shapes_a) + suite_rows("b", shapes_b) + ablation_rows() + cpu_scaling_rows()
+    rows += followup_rows("a", shapes_a) + followup_rows("b", shapes_b)
     df = pd.DataFrame(rows)
+    df["base_suite"] = df["suite"].str.removeprefix("followup_")
     df["threads"] = df["threads"].astype("Int64")
     df["variant"] = [variant_label(b, d, t, th) for b, d, t, th in zip(df["backend"], df["device"], df["dtype"], df["threads"])]
     # numba_ref also reports its distance to numba_opt (the reference of the error columns).
@@ -135,6 +175,8 @@ def synthetic_profile() -> pd.DataFrame:
                        "dram__throughput.avg.pct_of_peak_sustained_elapsed": 40.0 if dtype == "float32" else 8.0,
                        "sm__throughput.avg.pct_of_peak_sustained_elapsed": (30.0 if dtype == "float32" else 80.0) if batch > 1 or fast else 0.5,
                        "sm__warps_active.avg.pct_of_peak_sustained_active": 60.0,
-                       "lts__t_sector_hit_rate.pct": 40.0, "lts__t_sectors.sum": 1e6},
+                       "lts__t_sector_hit_rate.pct": 40.0, "lts__t_sectors.sum": 1e6,
+                       "sm__pipe_fp64_cycles_active.avg.pct_of_peak_sustained_active": 0.0 if dtype == "float32" else 80.0,
+                       "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": 20.0 if dtype == "float32" else 1.0},
                 ))  # fmt: skip
     return pd.DataFrame(rows)

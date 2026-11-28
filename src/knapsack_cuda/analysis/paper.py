@@ -6,8 +6,10 @@
 * ``generated/numbers.tex``: every measured number of the text as a macro, used as ``\\pn{key}``,
 * ``generated/tab_*.tex``: the results tables (``tabular`` environments, captions stay in the paper).
 
-Speedups over the CPU use, for every case, the faster of the measured Numba-Opt thread counts (1 and all
-threads) in the same precision as the GPU variant (``cpu_best``).
+Speedups over the CPU use, for every case, the fastest measured Numba-Opt run (1, 8, 12 or all threads) of
+at least the precision of the GPU variant (``cpu_best``). Rows of the follow-up suite (``followup_a`` and
+``followup_b``) repeat the training steps of suites A and B with more variants, and count as rows of the
+suite they repeat wherever cases are compared.
 """
 
 from __future__ import annotations
@@ -33,12 +35,14 @@ from knapsack_cuda.analysis.plots import (
     backend_color,
 )
 from knapsack_cuda.backends import CUDA_BACKENDS
+from knapsack_cuda.backends._tuning import GRID_COLUMNS_PER_BLOCK, GRID_MIN_WIDTH
 from knapsack_cuda.bench.suites import ABLATION_SHAPES
 
 COLUMN = 3.33  # inches, one column of the ACM sigplan format
 PAGE = 7.0  # inches, both columns
 LEVELS = dict(zip(CUDA_BACKENDS, ("L0", "L1", "L2", "L3", "L4")))
-NAMES = {**LEVELS, "numba_opt": "Numba-Opt", "numba_ref": "Official", "torch_naive": "PyTorch"}
+NAMES = {**LEVELS, "numba_opt": "Numba-Opt", "numba_ref": "Official", "torch_naive": "PyTorch",
+         "torch_graph": "PyTorch graph", "cuda_v2_heuristic": "L3 fixed", "cuda_v3_heuristic": "L4 fixed"}  # fmt: skip
 PRECISION = {"float32": "FP32", "float64": "FP64"}
 CASE = ["suite", "constraint", "regularizer", "op", "batch", "n", "capacity", "num_samples"]
 # Facts about the machine that env.json does not record (reported by the authors who ran the benchmarks).
@@ -46,6 +50,11 @@ HOST_FACTS = {"os": "Windows 11, WSL2, Ubuntu 22.04", "nvcc": "12.6 (V12.6.85)",
 TIE_EPS = 1e-12
 SHAPE_IDS = {shape: f"S{i + 1}" for i, shape in enumerate(ABLATION_SHAPES)}
 TIE_SHAPE = ("knapsack", 4096, 50, 137)
+FOLLOWUP_PREFIX = "followup_"
+# Fixed and tuned launches are compared on steps of at least this many milliseconds. Shorter steps vary
+# by tens of percent between the two runs even when both use the same launch.
+HEUR_MIN_MS = 0.3
+PYTORCH = ("torch_naive", "torch_graph")
 
 
 # -- formatting ---------------------------------------------------------------------------------
@@ -101,16 +110,29 @@ def _tagged(df: pd.DataFrame, tag: str) -> pd.DataFrame:
     return df[df["device_tag"] == tag] if "device_tag" in df.columns else df
 
 
+def _base_suites(df: pd.DataFrame) -> pd.DataFrame:
+    """Follow-up rows relabelled with the suite they repeat (``followup_a`` becomes ``a``)."""
+    if "suite" not in df.columns:
+        return df
+    base = df["base_suite"] if "base_suite" in df.columns else df["suite"].astype("string").str.removeprefix(FOLLOWUP_PREFIX)
+    return df.assign(suite=base.astype(object))
+
+
+def _cases(df: pd.DataFrame, tag: str) -> pd.DataFrame:
+    """Measured rows of one machine, follow-up rows under the suite they repeat."""
+    return ok_rows(_base_suites(_tagged(df, tag)))
+
+
 def cpu_best(df: pd.DataFrame, tag: str, backend: str = "numba_opt") -> pd.DataFrame:
     """Per case and target precision, the fastest measured run of a CPU backend that is at least as precise.
 
-    For FP64 this is the faster thread count in FP64. For FP32 it is the fastest run in FP32 or FP64,
-    because an FP64 result serves wherever an FP32 one does (and the FP32 baseline was measured with all
-    threads only, where narrow rows can be slower than FP64 with one thread).
+    Every measured thread count counts (suites A and B together with their follow-up runs). For FP64 this
+    is the fastest FP64 run. For FP32 it is the fastest run in FP32 or FP64, because an FP64 result serves
+    wherever an FP32 one does.
     Columns: ``CASE + ["dtype", "cpu_ms", "cpu_threads", "cpu_dtype"]``.
     """
     columns = [*CASE, "dtype", "cpu_ms", "cpu_threads", "cpu_dtype"]
-    ok = ok_rows(_tagged(df, tag))
+    ok = _cases(df, tag)
     rows = ok[(ok["backend"] == backend) & (ok["device"] == "cpu")]
     if rows.empty:
         return pd.DataFrame(columns=columns)
@@ -125,19 +147,26 @@ def cpu_best(df: pd.DataFrame, tag: str, backend: str = "numba_opt") -> pd.DataF
 
 def gpu_speedups(df: pd.DataFrame, tag: str, backends: Iterable[str], op: str = "step") -> pd.DataFrame:
     """Speedup of GPU variants over the best Numba-Opt run of at least their precision (``cpu_best``), per case."""
-    ok = ok_rows(_tagged(df, tag))
+    ok = _cases(df, tag)
     gpu = ok[ok["backend"].isin(list(backends)) & (ok["device"] == "cuda") & (ok["op"] == op)]
     merged = gpu.merge(cpu_best(df, tag), on=[*CASE, "dtype"], how="inner")
     merged["speedup"] = merged["cpu_ms"] / merged["median_ms"]
     return merged
 
 
-def pair_speedups(df: pd.DataFrame, tag: str, backend: str, over: str, op: str = "step") -> pd.DataFrame:
-    """Speedup of ``backend`` over ``over`` (both GPU) on the same case and precision."""
-    ok = ok_rows(_tagged(df, tag))
+def pair_speedups(df: pd.DataFrame, tag: str, backend: str, over: str | Iterable[str], op: str = "step") -> pd.DataFrame:
+    """Speedup of ``backend`` over ``over`` (both GPU) on the same case and precision.
+
+    ``over`` may name several backends, then each case uses the fastest of them that was measured.
+    Columns ``backend_config`` and ``over_config`` hold the launch of each side.
+    """
+    over = [over] if isinstance(over, str) else list(over)
+    ok = _cases(df, tag)
     ok = ok[(ok["op"] == op) & (ok["device"] == "cuda")]
-    a = ok[ok["backend"] == backend][[*CASE, "dtype", "median_ms"]]
-    b = ok[ok["backend"] == over][[*CASE, "dtype", "median_ms"]].rename(columns={"median_ms": "over_ms"})
+    a = ok[ok["backend"] == backend][[*CASE, "dtype", "median_ms", "backend_config"]]
+    b = ok[ok["backend"].isin(over)]
+    b = b.loc[b.groupby([*CASE, "dtype"])["median_ms"].idxmin()] if not b.empty else b
+    b = b[[*CASE, "dtype", "median_ms", "backend_config"]].rename(columns={"median_ms": "over_ms", "backend_config": "over_config"})
     merged = a.merge(b, on=[*CASE, "dtype"])
     merged["speedup"] = merged["over_ms"] / merged["median_ms"]
     return merged
@@ -203,9 +232,13 @@ def _summary_stats(sp: pd.Series) -> dict:
 WORKLOADS = [("a.knap", "a", "knapsack"), ("a.topk", "a", "topk"), ("b.knap", "b", "knapsack")]
 
 
+HEADLINE = {"cuda_v1": "l0", "cuda_v2": "l3", "cuda_v3": "l4", "torch_naive": "pt", "torch_graph": "ptg",
+            "cuda_v2_heuristic": "l3h", "cuda_v3_heuristic": "l4h"}  # fmt: skip
+
+
 def headline_stats(df: pd.DataFrame, tag: str) -> dict:
     """(workload, backend, dtype) -> stats of the ``step`` speedup over the best CPU run."""
-    sp = gpu_speedups(df, tag, ["cuda_v1", "cuda_v2", "cuda_v3", "torch_naive"])
+    sp = gpu_speedups(df, tag, list(HEADLINE))
     out = {}
     for key, suite, constraint in WORKLOADS:
         for (backend, dtype), rows in sp[(sp["suite"] == suite) & (sp["constraint"] == constraint)].groupby(
@@ -216,7 +249,13 @@ def headline_stats(df: pd.DataFrame, tag: str) -> dict:
 
 
 def paper_numbers(
-    df: pd.DataFrame, env: dict, profile: pd.DataFrame, profile_env: dict, tag: str, tie: dict | None = None
+    df: pd.DataFrame,
+    env: dict,
+    profile: pd.DataFrame,
+    profile_env: dict,
+    tag: str,
+    tie: dict | None = None,
+    latency: dict | None = None,
 ) -> Numbers:
     """Every measured number the paper quotes, formatted for LaTeX, with its provenance."""
     nums = Numbers()
@@ -254,11 +293,13 @@ def paper_numbers(
     nums.put("cases.measured", fmt_int((tagged["status"] == "ok").sum()), "rows of all suites with status ok")
     shapes = tagged[tagged["suite"].isin(["a", "b"])].drop_duplicates(["suite", "constraint", "batch", "n", "capacity"])
     nums.put("cases.shapes", fmt_int(len(shapes)), "distinct (suite, constraint, B, n, C) of suites a and b")
+    followup = tagged["suite"].astype("string").str.startswith(FOLLOWUP_PREFIX)
+    nums.put("cases.followup", fmt_int(followup.sum()), "rows of the follow-up suite")
 
     # Headline speedups of the training step.
     stats = headline_stats(df, tag)
     for (key, backend, dtype), st in stats.items():
-        name = {"cuda_v1": "l0", "cuda_v2": "l3", "cuda_v3": "l4", "torch_naive": "pt"}[backend]
+        name = HEADLINE[backend]
         for stat in ("median", "max", "min"):
             nums.put(f"{key}.{name}.{PRECISION[dtype].lower()}.{stat}", fmt_x(st[stat]),
                      f"{key} step {backend} {dtype} over best numba_opt {dtype}, {stat} of {st['cases']} cases")  # fmt: skip
@@ -286,30 +327,97 @@ def paper_numbers(
     nums.put("var.spread90.short", fmt_pct(spread[short].quantile(0.9)), "same, steps under 1 ms only")
     nums.put("var.spread90.long", fmt_pct(spread[~short].quantile(0.9)), "same, steps of at least 1 ms only")
     nums.put("var.repeats.min", str(int(tagged.loc[tagged["status"] == "ok", "repeats"].min())), "fewest timed calls of a measured row")
+    # PyTorch: L4 over the faster of eager and graph replay, and graph replay over eager.
+    l4pt = pair_speedups(df, tag, "cuda_v3", PYTORCH)
+    graph = pair_speedups(df, tag, "torch_graph", "torch_naive")
     for key, suite, constraint in WORKLOADS:
-        pt = pair_speedups(df, tag, "cuda_v3", "torch_naive")
-        pt = pt[(pt["suite"] == suite) & (pt["constraint"] == constraint)]
         for dtype in ("float32", "float64"):
-            rows = pt[pt["dtype"] == dtype]["speedup"]
+            p = PRECISION[dtype].lower()
+            rows = l4pt[(l4pt["suite"] == suite) & (l4pt["constraint"] == constraint) & (l4pt["dtype"] == dtype)]["speedup"]
             st = _summary_stats(rows)
             for stat in ("median", "max", "min"):
-                nums.put(f"{key}.l4pt.{PRECISION[dtype].lower()}.{stat}", fmt_x(st[stat]),
-                         f"{key} step cuda_v3 over torch_naive {dtype}, {stat} of {st['cases']} cases")  # fmt: skip
-    # How often one thread beats all threads in the CPU baseline.
-    cpu = ok_rows(tagged)
+                nums.put(f"{key}.l4pt.{p}.{stat}", fmt_x(st[stat]),
+                         f"{key} step cuda_v3 over the faster of torch_naive and torch_graph {dtype}, {stat} of {st['cases']} cases")  # fmt: skip
+    main = graph[graph["suite"].isin(["a", "b"])]
+    for dtype in ("float32", "float64"):
+        p = PRECISION[dtype].lower()
+        rows = main[main["dtype"] == dtype]["speedup"]
+        for stat, value in (("median", rows.median()), ("p10", rows.quantile(0.1)), ("p90", rows.quantile(0.9)),
+                            ("min", rows.min()), ("max", rows.max())):  # fmt: skip
+            nums.put(f"pt.graphx.{p}.{stat}", fmt_x(value), f"suites a+b step torch_graph over torch_naive {dtype}, {stat}")
+        nums.put(f"pt.graphx.{p}.cases", fmt_int(len(rows)), f"cases measured by both PyTorch variants, {dtype}")
+
+    # Fixed launch rule against tuned launches (steps of at least HEUR_MIN_MS, see HEUR_MIN_MS).
+    nums.put("heur.minms", f"{HEUR_MIN_MS:g}", "smallest tuned step time (ms) in the fixed-rule comparison")
+    nums.put("rule.gridmin", fmt_int(GRID_MIN_WIDTH), "fixed rule: narrowest row (columns) that gets a grid launch")
+    nums.put("rule.cols", fmt_int(GRID_COLUMNS_PER_BLOCK), "fixed rule: columns per 1024-thread block of a grid launch")
+    for tuned in ("cuda_v2", "cuda_v3"):
+        level = LEVELS[tuned].lower()
+        pair = pair_speedups(df, tag, f"{tuned}_heuristic", tuned)
+        pair = pair[pair["suite"].isin(["a", "b"])]
+        ratio = pair["median_ms"] / pair["over_ms"]  # fixed / tuned
+        long = pair["over_ms"] >= HEUR_MIN_MS
+        r = ratio[long]
+        nums.put(f"heur.{level}.cases", fmt_int(long.sum()), f"{tuned}: cases with a tuned step of at least {HEUR_MIN_MS} ms")
+        nums.put(f"heur.{level}.median", fmt_x(r.median()), f"{tuned}: median of fixed/tuned step time on those cases")
+        nums.put(f"heur.{level}.p90", fmt_x(r.quantile(0.9)), f"{tuned}: 90th percentile of fixed/tuned")
+        nums.put(f"heur.{level}.max", fmt_x(r.max()), f"{tuned}: largest fixed/tuned")
+        nums.put(f"heur.{level}.within", fmt_pct(((r > 1 / 1.1) & (r < 1.1)).mean() * 100), f"{tuned}: % of those cases within 10%")
+        nums.put(f"heur.{level}.slower", fmt_pct((r >= 1.1).mean() * 100), f"{tuned}: % of those cases at least 10% slower")
+        nums.put(f"heur.{level}.same", fmt_pct((pair.loc[long, "backend_config"] == pair.loc[long, "over_config"]).mean() * 100),
+                 f"{tuned}: % of those cases where the fixed rule picks the tuned launch")  # fmt: skip
+        for dtype in ("float32", "float64"):
+            rd = r[pair.loc[long, "dtype"] == dtype]
+            nums.put(f"heur.{level}.{PRECISION[dtype].lower()}.median", fmt_x(rd.median()), f"{tuned} {dtype}: median fixed/tuned")
+        same_short = pair[~long & (pair["backend_config"] == pair["over_config"])]
+        rs = same_short["median_ms"] / same_short["over_ms"]
+        nums.put(f"heur.{level}.noise.p10", fmt_x(rs.quantile(0.1)), f"{tuned}: shorter steps with the same launch, 10th percentile of the ratio")
+        nums.put(f"heur.{level}.noise.p90", fmt_x(rs.quantile(0.9)), f"{tuned}: same, 90th percentile")
+        if tuned == "cuda_v3" and long.any():
+            worst = pair[long].loc[r.idxmax()]
+            nums.put("heur.worst.ratio", fmt_x(r.max()), "largest fixed/tuned step time of cuda_v3")
+            nums.put("heur.worst.prec", PRECISION[worst["dtype"]], "its precision")
+            nums.put("heur.worst.suite", str(worst["suite"]).upper(), "its suite")
+            nums.put("heur.worst.batch", str(int(worst["batch"])), "its batch size")
+            nums.put("heur.worst.n", fmt_int(worst["n"]), "its number of items")
+            nums.put("heur.worst.c", fmt_int(worst["capacity"]), "its capacity")
+            for side, config in (("fixed", worst["backend_config"]), ("tuned", worst["over_config"])):
+                launch = str(config).split()[0]
+                if launch.startswith("grid"):
+                    blocks, threads = launch[4:].split("x")
+                    nums.put(f"heur.worst.{side}.blocks", blocks, f"blocks per instance of the {side} launch ({launch})")
+                    nums.put(f"heur.worst.{side}.threads", threads, f"threads per block of the {side} launch ({launch})")
+
+    # CPU baseline: which thread count is fastest (cases where all of 1, 8, 12 and all threads were measured).
+    cpu = _cases(df, tag)
     cpu = cpu[(cpu["backend"] == "numba_opt") & (cpu["op"] == "step") & cpu["suite"].isin(["a", "b"])]
-    wide = cpu[cpu["dtype"] == "float64"].pivot_table(index=CASE, columns="threads", values="median_ms").dropna()
-    if not wide.empty and wide.shape[1] >= 2:
-        one, most = wide.columns.min(), wide.columns.max()
-        nums.put("cpu.onebest.fp64", fmt_pct((wide[one] < wide[most]).mean() * 100),
-                 "suites a+b step FP64 (both thread counts measured): % of cases where 1T beats all threads")  # fmt: skip
+    for dtype in ("float32", "float64"):
+        p = PRECISION[dtype].lower()
+        wide = cpu[cpu["dtype"] == dtype].pivot_table(index=CASE, columns="threads", values="median_ms").dropna()
+        if wide.empty:
+            continue
+        winners = wide.idxmin(axis=1)
+        counts = [str(int(t)) for t in wide.columns]
+        listed = counts[0] if len(counts) == 1 else ", ".join(counts[:-1]) + " and " + counts[-1]
+        nums.put(f"cpu.counts.{p}", listed, f"Numba-Opt {dtype} thread counts measured on every case")
+        nums.put(f"cpu.win.{p}.cases", fmt_int(len(wide)), f"Numba-Opt {dtype}: cases with every thread count measured")
+        for threads in wide.columns:
+            nums.put(f"cpu.win.{p}.t{int(threads)}", fmt_pct((winners == threads).mean() * 100),
+                     f"Numba-Opt {dtype}: % of cases where {int(threads)} threads are fastest")  # fmt: skip
+        top = wide.columns.max()
+        middle = [t for t in wide.columns if 1 < t < top]
+        nums.put(f"cpu.win.{p}.mid", fmt_pct(winners.isin(middle).mean() * 100),
+                 f"Numba-Opt {dtype}: % of cases where an intermediate thread count is fastest")  # fmt: skip
+        gain = wide[top] / wide.min(axis=1)
+        nums.put(f"cpu.topgap.{p}.median", fmt_x(gain.median()), f"Numba-Opt {dtype}: median all-thread time over best time")
+        nums.put(f"cpu.topgap.{p}.max", fmt_x(gain.max()), f"Numba-Opt {dtype}: largest all-thread time over best time")
     f32 = cpu_best(df, tag)
     f32 = f32[(f32["dtype"] == "float32") & f32["suite"].isin(["a", "b"]) & (f32["op"] == "step")]
     nums.put("cpu.fp32from64", fmt_pct((f32["cpu_dtype"] == "float64").mean() * 100),
              "suites a+b step: % of cases whose FP32 baseline is an FP64 run")  # fmt: skip
 
     # Worked examples (knapsack, Shannon, step).
-    ok = ok_rows(tagged)
+    ok = _cases(df, tag)
     best = cpu_best(df, tag)
 
     def ms(suite, backend, dtype, batch, n, capacity=None, constraint="knapsack", threads=None):
@@ -336,7 +444,8 @@ def paper_numbers(
             cpu_ms, cpu_threads = best_ms("a", dtype, batch, n)
             nums.put(f"{key}.cpu.{p}", fmt_ms(cpu_ms), f"suite a knapsack shannon step B={batch} n={n} best numba_opt {dtype}")
             nums.put(f"{key}.cputhreads.{p}", str(cpu_threads), "its thread count")
-            for backend, name in (("torch_naive", "pt"), ("cuda_v1", "l0"), ("cuda_v2", "l3"), ("cuda_v3", "l4")):
+            for backend, name in (("torch_naive", "pt"), ("torch_graph", "ptg"), ("cuda_v1", "l0"), ("cuda_v2", "l3"),
+                                  ("cuda_v3", "l4")):  # fmt: skip
                 nums.put(f"{key}.{name}.{p}", fmt_ms(ms("a", backend, dtype, batch, n)),
                          f"suite a knapsack shannon step B={batch} n={n} {backend} {dtype} median ms")  # fmt: skip
             nums.put(f"{key}.l4x.{p}", fmt_x(cpu_ms / ms("a", "cuda_v3", dtype, batch, n)), "speedup of that example")
@@ -436,6 +545,14 @@ def paper_numbers(
         fp32 = summary[(summary["dtype"] == "float32") & (summary["batch"] >= 256)]
         nums.put("prof.fp32.sm.max", fmt_pct(fp32["sm_pct"].max()), "SM throughput % of FP32 configurations with B >= 256, max")
         nums.put("prof.fp32.sm.min", fmt_pct(fp32["sm_pct"].min()), "same, min")
+        if "fp64_pipe_pct" in summary.columns and summary["fp64_pipe_pct"].notna().any():
+            nums.put("prof.fp64.pipe.min", fmt_pct(fp64["fp64_pipe_pct"].min()),
+                     "FP64 pipe busy, % of active SM cycles, FP64 configurations with B >= 256, min")  # fmt: skip
+            nums.put("prof.fp64.pipe.max", fmt_pct(fp64["fp64_pipe_pct"].max()), "same, max")
+            all32 = summary[summary["dtype"] == "float32"]
+            nums.put("prof.fp32.pipe64.max", fmt_pct(all32["fp64_pipe_pct"].max()), "FP64 pipe busy in any FP32 configuration, max %")
+            nums.put("prof.fp32.fma.min", fmt_pct(fp32["fma_pipe_pct"].min()), "FMA pipe busy, % of active cycles, FP32 with B >= 256, min")
+            nums.put("prof.fp32.fma.max", fmt_pct(fp32["fma_pipe_pct"].max()), "same, max")
         for backend in ("cuda_v2", "cuda_v3"):
             name = LEVELS[backend].lower()
             for column, label in (("sm_pct", "sm"), ("dram_pct", "dram"), ("dram_gbps", "gbps"), ("l2_hit_pct", "l2")):
@@ -465,16 +582,26 @@ def paper_numbers(
         nums.put("cpu.large.bestthreads", str(int(best_t)), "thread count with the fastest large-C step")
         nums.put("cpu.large.best", fmt_ms(larges[best_t]), "its time (ms)")
         nums.put("cpu.large.toppenalty", fmt_x(larges[top] / larges[best_t]), "all-thread time / best-thread time at large C")
-        b_row = _one(ok, suite="b", backend="numba_opt", dtype="float64", batch=1, n=1000, capacity=100_000,
-                     regularizer="shannon", op="step", threads=top)  # fmt: skip
-        if b_row is not None:
-            nums.put("cpu.large.b.penalty", fmt_x(float(b_row["median_ms"]) / larges[best_t]),
-                     "suite b all-thread FP64 time of the same shape / best-thread time of the scaling suite")  # fmt: skip
+        b_rows = ok[(ok["suite"] == "b") & (ok["backend"] == "numba_opt") & (ok["dtype"] == "float64") & (ok["batch"] == 1)
+                    & (ok["n"] == 1000) & (ok["capacity"] == 100_000) & (ok["regularizer"] == "shannon") & (ok["op"] == "step")]  # fmt: skip
+        if not b_rows.empty:
+            b_best = b_rows.loc[b_rows["median_ms"].idxmin()]
+            nums.put("cpu.large.b.threads", str(int(b_best["threads"])), "fastest thread count of that shape in suite b (with follow-up)")
+            nums.put("cpu.large.b.gap", fmt_x(float(b_best["median_ms"]) / larges[best_t]),
+                     "best suite b FP64 time of the same shape / best time of the scaling suite")  # fmt: skip
         nums.put("cpu.ref.slowdown", fmt_x(scaling("numba_ref", 256, 100, top) / scaling("numba_ref", 256, 100, 1)), "Official all-thread / 1T time")
         nums.put("cpu.ref.over.opt", fmt_x(scaling("numba_ref", 256, 100, 1) / s1), "Official 1T / Numba-Opt 1T time")
         weak = cs[(cs["backend"] == "numba_opt") & (cs["n"] == 100) & (cs["batch"] == 32 * cs["threads"])].set_index("threads")["median_ms"]
         if 1 in weak.index and top in weak.index:
             nums.put("cpu.weak.top", fmt_x(weak[1] / weak[top]), "weak-scaling efficiency at all threads")
+
+    # Launch and synchronization latency (results/<tag>/latency.json, microseconds).
+    if latency and latency.get("available"):
+        for key, name in (("sync_us", "sync"), ("launch_sync_us", "launchsync"), ("issue_us", "issue"),
+                          ("kernel_us", "kernel"), ("graph_kernel_us", "graph")):  # fmt: skip
+            nums.put(f"lat.{name}", fmt_ms(float(latency[key])), f"latency.json {key}")
+        nums.put("lat.graphx", fmt_x(float(latency["kernel_us"]) / float(latency["graph_kernel_us"])),
+                 "queued kernel time from a stream over the same from a CUDA graph")  # fmt: skip
 
     # Accuracy against the FP64 reference.
     err = ok[ok["backend"] == "cuda_v3"]
@@ -605,9 +732,14 @@ PAPER_RC = {"font.size": 8, "axes.titlesize": 8, "axes.labelsize": 8, "legend.fo
             "xtick.labelsize": 8, "ytick.labelsize": 8, "lines.linewidth": 1.2, "lines.markersize": 3.5}  # fmt: skip
 
 
+# Marker per implementation, so that lines of similar colour (the two CPU codes, the two PyTorch
+# variants) stay apart without colour.
+LINE_MARKER = {"numba_ref": "s", "torch_naive": "^", "torch_graph": "v"}
+
+
 def _style(backend: str, dtype: str) -> dict:
     color = backend_color(backend)
-    return {"color": color, "linestyle": "--" if dtype == "float32" else "-", "marker": "o",
+    return {"color": color, "linestyle": "--" if dtype == "float32" else "-", "marker": LINE_MARKER.get(backend, "o"),
             "markerfacecolor": color, "markeredgewidth": 0.8}  # fmt: skip
 
 
@@ -617,7 +749,7 @@ def _label(backend: str, dtype: str) -> str:
 
 def _series(df, tag, *, suite, constraint="knapsack", regularizer="shannon", op="step"):
     """Rows of one plot: GPU variants by backend and precision, the CPU backends as their best thread count."""
-    ok = ok_rows(_tagged(df, tag))
+    ok = _cases(df, tag)
     ok = ok[(ok["suite"] == suite) & (ok["constraint"] == constraint) & (ok["regularizer"] == regularizer) & (ok["op"] == op)]
     gpu = ok[ok["device"] == "cuda"][[*CASE, "backend", "dtype", "median_ms"]]
     cpu = ok[ok["device"] == "cpu"]
@@ -633,7 +765,7 @@ def _legend(fig, entries, ncols=4):
 
 MAIN_LINES = [
     ("numba_ref", "float64"), ("numba_opt", "float64"), ("numba_opt", "float32"), ("torch_naive", "float32"),
-    ("cuda_v1", "float32"), ("cuda_v3", "float32"), ("cuda_v3", "float64"),
+    ("torch_graph", "float32"), ("cuda_v1", "float32"), ("cuda_v3", "float32"), ("cuda_v3", "float64"),
 ]  # fmt: skip
 
 
@@ -700,8 +832,8 @@ def fig_speedup_heatmaps(df, tag):
 
 
 CAPACITY_LINES = [
-    ("numba_opt", "float64"), ("numba_opt", "float32"), ("torch_naive", "float32"), ("cuda_v1", "float32"),
-    ("cuda_v2", "float32"), ("cuda_v3", "float32"), ("cuda_v3", "float64"),
+    ("numba_opt", "float64"), ("numba_opt", "float32"), ("torch_naive", "float32"), ("torch_graph", "float32"),
+    ("cuda_v1", "float32"), ("cuda_v2", "float32"), ("cuda_v3", "float32"), ("cuda_v3", "float64"),
 ]  # fmt: skip
 
 
@@ -906,13 +1038,14 @@ def write_paper_artifacts(
     out_dir: Path | str,
     *,
     tie: dict | None = None,
+    latency: dict | None = None,
 ) -> list[Path]:
     """Write every figure, number and table of the paper under ``out_dir`` (``docs/paper``)."""
     out_dir = Path(out_dir)
     figures, generated = out_dir / "figures", out_dir / "generated"
     generated.mkdir(parents=True, exist_ok=True)
     env = envs.get(tag, {})
-    nums = paper_numbers(df, env, profile if profile is not None else pd.DataFrame(), profile_env or {}, tag, tie)
+    nums = paper_numbers(df, env, profile if profile is not None else pd.DataFrame(), profile_env or {}, tag, tie, latency)
     written = []
     write_numbers_tex(nums, generated / "numbers.tex")
     written.append(generated / "numbers.tex")

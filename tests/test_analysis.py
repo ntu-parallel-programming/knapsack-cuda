@@ -207,7 +207,8 @@ def test_backend_colours_do_not_depend_on_call_order():
     assert plots.backend_color("cuda_v3") == "#1757ac"
     assert plots.backend_color("numba_opt") == "#f47230"
     assert plots.backend_color("torch_naive") == "#00b894"
-    assert plots.backend_color("numba_ref") == "#f2a600"
+    assert plots.backend_color("torch_graph") == "#008066"
+    assert plots.backend_color("numba_ref") == "#d8b200"
     order = plots._variant_order(["numba_ref/cpu/float64/1T", "torch_naive/cuda/float32", "cuda_v1/cuda/float32",
                                   "numba_opt/cpu/float64/4T"])  # fmt: skip
     assert [v.split("/")[0] for v in order] == ["cuda_v1", "numba_opt", "torch_naive", "numba_ref"]

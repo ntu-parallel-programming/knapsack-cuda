@@ -36,7 +36,9 @@ PALETTE = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6
 # its axis, so identity never rests on colour alone.
 CUDA_RAMP = ["#84b9f3", "#6aabf1", "#519ced", "#338ced", "#1757ac"]
 # Baselines: fixed categorical hues.
-BASELINE_COLORS = {"numba_opt": "#f47230", "torch_naive": "#00b894", "numba_ref": "#f2a600"}
+# torch_graph is a darker step of the torch_naive green, numba_ref a darker yellow than the reference slot,
+# so that every pair of lines in the paper figures passes the colour-vision checks of the palette validator.
+BASELINE_COLORS = {"numba_opt": "#f47230", "torch_naive": "#00b894", "torch_graph": "#008066", "numba_ref": "#d8b200"}
 # Remaining categorical slots for anything else (hashed, so independent of drawing order).
 OTHER_COLORS = ["#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
 BACKEND_ORDER = [*CUDA_BACKENDS, *BASELINE_COLORS]
