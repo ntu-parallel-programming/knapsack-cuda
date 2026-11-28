@@ -26,9 +26,9 @@ custom CUDA kernels.'' They also name the $O(nC)$ memory of the stored tables as
 suggest recomputation as a remedy. A model whose other layers run on a GPU must therefore copy its
 values to the host in every step or rely on a framework implementation. An eager PyTorch
 implementation~\cite{paszke2019pytorch}, which issues a few tensor operations per DP row, is slower than
-a tuned CPU implementation in \pn{a.knap.pt.fp32.slow}\% of the single-precision Knapsack training
-steps of our main benchmark, and still in \pn{a.knap.ptg.fp32.slow}\% when its step is replayed as a CUDA
-graph.
+a tuned CPU implementation in \pn{a.knap.pt.fp32.sharedslow}\% of the single-precision Knapsack training
+steps of our main benchmark that we could also replay as a CUDA graph, and still in
+\pn{a.knap.ptg.fp32.slow}\% when its step is replayed as one.
 
 This paper shows how to run these DPs efficiently on a GPU and measures what each design decision
 contributes. We make the following contributions.
@@ -48,11 +48,12 @@ contributes. We make the following contributions.
     (Section~\ref{sec:verification}).
 \end{itemize}
 
-In our main benchmark, the final implementation (L4) has a median speedup of
+In our main benchmark, the final implementation (L4) with tuned launches has a median speedup of
 \pn{a.knap.l4.fp32.median}\x for a single-precision (FP32) training step of the Knapsack layer, over the
 fastest measured CPU run that is at least as precise. The speedup depends strongly on the batch size. It
 is \pn{a.knap.l4.fp32.b32.median}\x at $B=32$, the batch size of the Knapsack experiment of the original
-paper, and \pn{a.knap.l4.fp32.b256.median}\x at $B=256$. For capacities up to one million it is
-\pn{b.knap.l4.fp32.median}\x, mostly due to multi-block execution. The GPU is slower than the CPU for a
-single instance with ten items (\pn{ex.1.10.l4.fp32}\,ms against \pn{ex.1.10.cpu.fp32}\,ms), where
-launch latency dominates, and for most Top-k configurations with fewer than 256 instances.
+paper, and \pn{a.knap.l4.fp32.b256.median}\x at $B=256$. For one or eight instances with capacities up
+to one million it is \pn{b.knap.l4.fp32.median}\x, mostly due to multi-block execution, and
+\pn{b.knap.l4h.fp32.median}\x with the fixed launch rule of the layer. The GPU is slower than the CPU for a
+single instance with ten items (\pn{ex.1.10.l3.fp32}\,ms to \pn{ex.1.10.l4.fp32}\,ms for L3 and L4
+against \pn{ex.1.10.cpu.fp32}\,ms), where launch latency dominates, and for most Top-k configurations with fewer than 256 instances.

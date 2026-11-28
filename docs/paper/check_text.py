@@ -5,8 +5,9 @@
 * no semicolons and no ``--``/``---`` dashes in the prose of sections/*.tex and generated/*.tex
   (comments, math and BibTeX are not prose),
 * every \\pn{key} used by the sections is defined in generated/numbers.tex,
-* every number written in the prose is either a \\pn{} value or one of the design constants listed in
-  ALLOWED (facts about the code, the hardware or the problem definition, not measurements).
+* every number written in the prose (figure descriptions included) is either a \\pn{} value or one of the
+  design constants listed in ALLOWED (facts about the code, the hardware or the problem definition, not
+  measurements).
 
 Exits with status 1 and prints each problem.
 """
@@ -27,7 +28,8 @@ ALLOWED = {
 STRIP = [
     (re.compile(r"(?<!\\)%.*"), ""),  # comments
     (re.compile(r"\\pn\{[^}]*\}"), "PN"),  # generated numbers
-    (re.compile(r"\\(?:cite|ref|label|eqref|input|includegraphics|Description|section|subsection)\*?(\[[^\]]*\])?\{[^}]*\}"), ""),
+    (re.compile(r"\\(?:cite|ref|label|eqref|input|includegraphics|section|subsection)\*?(\[[^\]]*\])?\{[^}]*\}"), ""),
+    (re.compile(r"\\Description\{"), ""),  # figure descriptions are prose too
     (re.compile(r"\$[^$]*\$"), "MATH"),  # inline math
     (re.compile(r"\\begin\{(equation|tikzpicture)\}.*?\\end\{\1\}", re.S), ""),
     (re.compile(r"\b(?:L[0-4]|S[1-7]|FP(?:32|64)|RTX~?4090|sm_89|Algorithms?~?[1-4](?:, [1-4])*(?: and [1-4])?)\b"), "NAME"),

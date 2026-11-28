@@ -64,8 +64,8 @@ configuration depends on the batch size, the row width and the kernel family, so
 Before a shape is first used, each candidate (warp groups, or block groups of 64 to 1024 threads) runs on
 a probe with the same batch and width but only enough rows to exceed the L2 cache a few times, and the
 fastest one is kept for that shape and kernel family. Unless stated otherwise, our measurements use these
-tuned launches. Inside a training loop the layer uses by default a fixed rule that needs no timing, which
-Section~\ref{sec:fixed} describes and compares with the tuner.
+tuned launches. The layer uses by default a fixed rule that needs no timing and picks the same launch in
+every run, which Section~\ref{sec:fixed} describes and compares with the tuner.
 
 \subsection{L4: Several Blocks per Instance}
 
