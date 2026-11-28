@@ -69,7 +69,8 @@ def test_followup_numbers(data):
     df, envs, profile = data
     nums = paper.paper_numbers(df, envs["rtx4090"], profile, PROFILE_ENV, "rtx4090", latency=LATENCY)
     v = {k: val for k, (val, _) in nums.items()}
-    assert v["pt.graphx.fp32.median"] == "4"
+    assert v["a.knap.graphx.fp32.median"] == "4" and v["a.knap.ptonly.fp32"] == "0"
+    assert v["a.knap.pt.fp32.inv"] == paper.fmt_x(1 / float(v["a.knap.pt.fp32.median"]))
     assert v["heur.l3.median"] == "1" and v["heur.l3.same"] == "100"
     assert v["heur.l4.max"] == "3" and v["heur.worst.suite"] == "B" and v["heur.worst.batch"] == "1"
     assert (v["heur.worst.fixed.blocks"], v["heur.worst.fixed.threads"]) == ("8", "1024")

@@ -52,8 +52,8 @@ SHAPE_IDS = {shape: f"S{i + 1}" for i, shape in enumerate(ABLATION_SHAPES)}
 TIE_SHAPE = ("knapsack", 4096, 50, 137)
 FOLLOWUP_PREFIX = "followup_"
 # Fixed and tuned launches are compared on steps of at least this many milliseconds. Shorter steps vary
-# by tens of percent between the two runs even when both use the same launch.
-HEUR_MIN_MS = 0.3
+# by tens of percent between the two runs even when both use the same launch, longer ones by about 1%.
+HEUR_MIN_MS = 1.0
 PYTORCH = ("torch_naive", "torch_graph")
 
 
@@ -302,9 +302,12 @@ def paper_numbers(
         name = HEADLINE[backend]
         for stat in ("median", "max", "min"):
             nums.put(f"{key}.{name}.{PRECISION[dtype].lower()}.{stat}", fmt_x(st[stat]),
-                     f"{key} step {backend} {dtype} over best numba_opt {dtype}, {stat} of {st['cases']} cases")  # fmt: skip
+                     f"{key} step {backend} {dtype} over the fastest numba_opt run of at least {dtype} precision, {stat} of {st['cases']} cases")  # fmt: skip
         nums.put(f"{key}.{name}.{PRECISION[dtype].lower()}.slow", fmt_pct(st["slow"]),
-                 f"{key} step {backend} {dtype}: % of cases slower than the best numba_opt run")  # fmt: skip
+                 f"{key} step {backend} {dtype}: % of cases slower than the fastest numba_opt run of at least {dtype} precision")  # fmt: skip
+        if name in ("pt", "ptg"):
+            nums.put(f"{key}.{name}.{PRECISION[dtype].lower()}.inv", fmt_x(1 / st["median"]),
+                     f"{key} step {backend} {dtype}: median slowdown against the CPU (1 / median speedup)")  # fmt: skip
         nums.put(f"{key}.{name}.{PRECISION[dtype].lower()}.cases", str(st["cases"]), f"{key} {backend} {dtype} cases")
     allsp = gpu_speedups(df, tag, ["cuda_v3"])
     for dtype in ("float32", "float64"):
@@ -338,19 +341,26 @@ def paper_numbers(
             for stat in ("median", "max", "min"):
                 nums.put(f"{key}.l4pt.{p}.{stat}", fmt_x(st[stat]),
                          f"{key} step cuda_v3 over the faster of torch_naive and torch_graph {dtype}, {stat} of {st['cases']} cases")  # fmt: skip
-    main = graph[graph["suite"].isin(["a", "b"])]
-    for dtype in ("float32", "float64"):
-        p = PRECISION[dtype].lower()
-        rows = main[main["dtype"] == dtype]["speedup"]
-        for stat, value in (("median", rows.median()), ("p10", rows.quantile(0.1)), ("p90", rows.quantile(0.9)),
-                            ("min", rows.min()), ("max", rows.max())):  # fmt: skip
-            nums.put(f"pt.graphx.{p}.{stat}", fmt_x(value), f"suites a+b step torch_graph over torch_naive {dtype}, {stat}")
-        nums.put(f"pt.graphx.{p}.cases", fmt_int(len(rows)), f"cases measured by both PyTorch variants, {dtype}")
+    eager = gpu_speedups(df, tag, ["torch_naive"])
+    for key, suite, constraint in WORKLOADS:
+        for dtype in ("float32", "float64"):
+            p = PRECISION[dtype].lower()
+            rows = graph[(graph["suite"] == suite) & (graph["constraint"] == constraint) & (graph["dtype"] == dtype)]
+            for stat, value in (("median", rows["speedup"].median()), ("p10", rows["speedup"].quantile(0.1)),
+                                ("p90", rows["speedup"].quantile(0.9))):  # fmt: skip
+                nums.put(f"{key}.graphx.{p}.{stat}", fmt_x(value), f"{key} step torch_graph over torch_naive {dtype}, {stat}")
+            nums.put(f"{key}.graphx.{p}.cases", fmt_int(len(rows)), f"{key} {dtype}: cases measured by both PyTorch variants")
+            e = eager[(eager["suite"] == suite) & (eager["constraint"] == constraint) & (eager["dtype"] == dtype)]
+            shared = e.merge(rows[CASE], on=CASE)
+            nums.put(f"{key}.pt.{p}.sharedslow", fmt_pct((shared["speedup"] < 1).mean() * 100),
+                     f"{key} step torch_naive {dtype}: % slower than the CPU on the cases torch_graph also measured")  # fmt: skip
+            nums.put(f"{key}.ptonly.{p}", fmt_int(len(e) - len(shared)), f"{key} {dtype}: cases measured eagerly but not as a graph")
 
     # Fixed launch rule against tuned launches (steps of at least HEUR_MIN_MS, see HEUR_MIN_MS).
     nums.put("heur.minms", f"{HEUR_MIN_MS:g}", "smallest tuned step time (ms) in the fixed-rule comparison")
     nums.put("rule.gridmin", fmt_int(GRID_MIN_WIDTH), "fixed rule: narrowest row (columns) that gets a grid launch")
     nums.put("rule.cols", fmt_int(GRID_COLUMNS_PER_BLOCK), "fixed rule: columns per 1024-thread block of a grid launch")
+    agreement = []
     for tuned in ("cuda_v2", "cuda_v3"):
         level = LEVELS[tuned].lower()
         pair = pair_speedups(df, tag, f"{tuned}_heuristic", tuned)
@@ -362,10 +372,18 @@ def paper_numbers(
         nums.put(f"heur.{level}.median", fmt_x(r.median()), f"{tuned}: median of fixed/tuned step time on those cases")
         nums.put(f"heur.{level}.p90", fmt_x(r.quantile(0.9)), f"{tuned}: 90th percentile of fixed/tuned")
         nums.put(f"heur.{level}.max", fmt_x(r.max()), f"{tuned}: largest fixed/tuned")
+        same = pair["backend_config"] == pair["over_config"]
         nums.put(f"heur.{level}.within", fmt_pct(((r > 1 / 1.1) & (r < 1.1)).mean() * 100), f"{tuned}: % of those cases within 10%")
         nums.put(f"heur.{level}.slower", fmt_pct((r >= 1.1).mean() * 100), f"{tuned}: % of those cases at least 10% slower")
-        nums.put(f"heur.{level}.same", fmt_pct((pair.loc[long, "backend_config"] == pair.loc[long, "over_config"]).mean() * 100),
+        nums.put(f"heur.{level}.same", fmt_pct(same[long].mean() * 100),
                  f"{tuned}: % of those cases where the fixed rule picks the tuned launch")  # fmt: skip
+        nums.put(f"heur.{level}.diffslower", fmt_pct((ratio[long & ~same] >= 1.1).mean() * 100),
+                 f"{tuned}: % of the long cases with a different launch where the fixed rule is at least 10% slower")  # fmt: skip
+        agree = ratio[long & same]
+        if len(agree):
+            agreement.append(max(1 - agree.quantile(0.1), agree.quantile(0.9) - 1) * 100)
+        bfp64 = r[(pair.loc[long, "suite"] == "b") & (pair.loc[long, "dtype"] == "float64")]
+        nums.put(f"heur.{level}.bfp64.median", fmt_x(bfp64.median()), f"{tuned}: median fixed/tuned on the long suite b FP64 cases")
         for dtype in ("float32", "float64"):
             rd = r[pair.loc[long, "dtype"] == dtype]
             nums.put(f"heur.{level}.{PRECISION[dtype].lower()}.median", fmt_x(rd.median()), f"{tuned} {dtype}: median fixed/tuned")
@@ -387,6 +405,10 @@ def paper_numbers(
                     blocks, threads = launch[4:].split("x")
                     nums.put(f"heur.worst.{side}.blocks", blocks, f"blocks per instance of the {side} launch ({launch})")
                     nums.put(f"heur.worst.{side}.threads", threads, f"threads per block of the {side} launch ({launch})")
+
+    if agreement:
+        nums.put("heur.agree", fmt_pct(max(*agreement, 1.0)),
+                 "L3 and L4, long cases with the same launch: largest distance from 1 of the 10th or 90th percentile of fixed/tuned, % (at least 1)")  # fmt: skip
 
     # CPU baseline: which thread count is fastest (cases where all of 1, 8, 12 and all threads were measured).
     cpu = _cases(df, tag)
@@ -411,6 +433,21 @@ def paper_numbers(
         gain = wide[top] / wide.min(axis=1)
         nums.put(f"cpu.topgap.{p}.median", fmt_x(gain.median()), f"Numba-Opt {dtype}: median all-thread time over best time")
         nums.put(f"cpu.topgap.{p}.max", fmt_x(gain.max()), f"Numba-Opt {dtype}: largest all-thread time over best time")
+    both = cpu.pivot_table(index=[*CASE, "threads"], columns="dtype", values="median_ms").dropna()
+    if {"float32", "float64"} <= set(both.columns) and not both.empty:
+        ratio32 = (both["float32"] / both["float64"]).groupby(level="threads").median()
+        nums.put("cpu.fp32over64.t1", fmt_x(ratio32.get(1, math.nan)), "Numba-Opt: median FP32 / FP64 step time with 1 thread")
+        nums.put("cpu.fp32over64.top", fmt_x(ratio32.iloc[-1]), "Numba-Opt: median FP32 / FP64 step time with all threads")
+    # The same CPU configuration measured in two suites (the scaling suite repeats some of suites A and B).
+    repeat = _cases(df, tag)
+    repeat = repeat[(repeat["backend"] == "numba_opt") & (repeat["op"] == "step")]
+    rkey = ["constraint", "regularizer", "batch", "n", "capacity", "dtype", "threads"]
+    pairs = repeat[repeat["suite"] == "cpu_scaling"].merge(repeat[repeat["suite"].isin(["a", "b"])], on=rkey)
+    if not pairs.empty:
+        r = pairs["median_ms_x"] / pairs["median_ms_y"]
+        nums.put("cpu.repeat.max", fmt_pct((np.maximum(r, 1 / r).max() - 1) * 100),
+                 "largest % difference between two measurements of the same Numba-Opt configuration")  # fmt: skip
+        nums.put("cpu.repeat.pairs", str(len(pairs)), "number of such repeated configurations")
     f32 = cpu_best(df, tag)
     f32 = f32[(f32["dtype"] == "float32") & f32["suite"].isin(["a", "b"]) & (f32["op"] == "step")]
     nums.put("cpu.fp32from64", fmt_pct((f32["cpu_dtype"] == "float64").mean() * 100),
@@ -485,6 +522,9 @@ def paper_numbers(
                 level = LEVELS[backend].lower()
                 nums.put(f"abl.{level}.{p}.min", fmt_x(table[backend].min()), f"ablation step {backend} over cuda_v1 {dtype}, min over shapes")
                 nums.put(f"abl.{level}.{p}.max", fmt_x(table[backend].max()), f"ablation step {backend} over cuda_v1 {dtype}, max over shapes")
+        s7 = shape_label(*ABLATION_SHAPES[-1])
+        if {"cuda_v2", "cuda_v3"} <= set(table.columns) and s7 in table.index:
+            nums.put(f"abl.s7.l4l3.{p}", fmt_x(table.loc[s7, "cuda_v3"] / table.loc[s7, "cuda_v2"]), f"S7 {dtype}: step speedup of cuda_v3 over cuda_v2")
         mem = ablation_ratios(df, tag, suite="ablation", op="step", dtype=dtype, column="peak_mem_bytes", level_over_base=True)
         if "cuda_v2_fused" in mem.columns and mem["cuda_v2_fused"].notna().any():
             nums.put(f"abl.mem.l2.{p}.min", fmt_x(mem["cuda_v2_fused"].min()), f"ablation peak memory cuda_v2_fused/cuda_v1 {dtype}, min")
@@ -553,6 +593,19 @@ def paper_numbers(
             nums.put("prof.fp32.pipe64.max", fmt_pct(all32["fp64_pipe_pct"].max()), "FP64 pipe busy in any FP32 configuration, max %")
             nums.put("prof.fp32.fma.min", fmt_pct(fp32["fma_pipe_pct"].min()), "FMA pipe busy, % of active cycles, FP32 with B >= 256, min")
             nums.put("prof.fp32.fma.max", fmt_pct(fp32["fma_pipe_pct"].max()), "same, max")
+        if "fp64_pipe_pct" in summary.columns:
+            for sid, shape in (("s6", ABLATION_SHAPES[-2]), ("s7", ABLATION_SHAPES[-1])):
+                row = _one(summary, backend="cuda_v2", dtype="float64", constraint=shape[0], batch=shape[1], n=shape[2], capacity=shape[3])
+                if row is not None:
+                    nums.put(f"prof.{sid}.l3.fp64pipe", fmt_pct(row["fp64_pipe_pct"]), f"{sid.upper()} cuda_v2 FP64: FP64 pipe busy, % of active cycles")
+                    nums.put(f"prof.{sid}.l3.sm", fmt_pct(row["sm_pct"]) if row["sm_pct"] >= 1 else fmt_x(row["sm_pct"]),
+                             f"{sid.upper()} cuda_v2 FP64: SM throughput % of peak")  # fmt: skip
+        v3 = summary[summary["backend"] == "cuda_v3"]
+        if not v3.empty:
+            nums.put("lat.stepkernels", str(int(v3["kernels"].min())), "kernels of one cuda_v3 step without grid launches (profile)")
+            if latency and latency.get("available"):
+                nums.put("lat.stepus", fmt_ms(float(v3["kernels"].min()) * float(latency["kernel_us"])),
+                         "those kernels queued from a stream, microseconds (kernels x latency.json kernel_us)")  # fmt: skip
         for backend in ("cuda_v2", "cuda_v3"):
             name = LEVELS[backend].lower()
             for column, label in (("sm_pct", "sm"), ("dram_pct", "dram"), ("dram_gbps", "gbps"), ("l2_hit_pct", "l2")):
@@ -611,6 +664,9 @@ def paper_numbers(
             for column, name in (("max_abs_err_value", "value"), ("max_abs_err_y", "y"), ("max_abs_err_vjp", "vjp")):
                 nums.put(f"acc.{reg}.{PRECISION[dtype].lower()}.{name}", fmt_sci(rows[column].max()),
                          f"cuda_v3 {reg} {dtype} max {column} over all suites")  # fmt: skip
+    fp64 = err[err["dtype"] == "float64"]
+    nums.put("acc.fp64.valuey.max", fmt_sci(fp64[["max_abs_err_value", "max_abs_err_y"]].max().max()),
+             "cuda_v3 FP64: largest value or y error over all regularizers")  # fmt: skip
     gini = err[(err["regularizer"] == "gini") & (err["dtype"] == "float64") & err["max_abs_err_vjp"].notna()]
     nums.put("acc.gini.share", fmt_pct((gini["max_abs_err_vjp"] > 1e-6).mean() * 100), "% of cuda_v3 FP64 Gini VJP cases with error > 1e-6")
     ref = ok[ok["backend"] == "numba_ref"]
