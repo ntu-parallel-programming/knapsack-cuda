@@ -349,6 +349,7 @@ def test_find_ncu_explicit_and_missing(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     monkeypatch.setenv("CUDA_HOME", str(tmp_path / "nocuda"))
     monkeypatch.setattr(profiling, "SEARCH_DIRS", (tmp_path / "nowhere",))
+    monkeypatch.setattr(profiling, "DEFAULT_CUDA_HOME", tmp_path / "nocuda")
     with pytest.raises(FileNotFoundError, match="CUDA Toolkit"):
         profiling.find_ncu(None)
 
@@ -443,7 +444,19 @@ def test_find_ncu_picks_newest_install_under_cuda_home(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     monkeypatch.setenv("CUDA_HOME", str(tmp_path))
     monkeypatch.setattr(profiling, "SEARCH_DIRS", ())
+    monkeypatch.setattr(profiling, "DEFAULT_CUDA_HOME", tmp_path / "nocuda")
     assert profiling.find_ncu(None) == str(tmp_path / "nsight-compute-2024.3.2" / "ncu")
+
+
+def test_find_ncu_falls_back_to_the_default_cuda_home(tmp_path, monkeypatch):
+    exe = tmp_path / "cuda" / "bin" / "ncu"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.delenv("CUDA_HOME", raising=False)
+    monkeypatch.setattr(profiling, "DEFAULT_CUDA_HOME", tmp_path / "cuda")
+    monkeypatch.setattr(profiling, "SEARCH_DIRS", ())
+    assert profiling.find_ncu(None) == str(exe)
 
 
 def test_rerunning_one_level_keeps_the_other_levels(tmp_path, fake_ncu):

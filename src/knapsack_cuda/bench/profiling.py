@@ -62,6 +62,7 @@ FAMILY_KERNELS = {
     "vjp": ("vdot_", "vjp_", "edot_", "rowdot_vjp"),
 }
 KERNEL_NAME_COLUMNS = ("Kernel Name", "Function Name", "Demangled Name")
+DEFAULT_CUDA_HOME = Path("/usr/local/cuda")
 SEARCH_DIRS = (Path("/opt/nvidia/nsight-compute"),)
 PERMISSION_HELP = (
     "Nsight Compute may not read the GPU performance counters (ERR_NVGPUCTRPERM).\n"
@@ -175,7 +176,7 @@ def find_ncu(explicit: str | None = None) -> str:
     found = shutil.which("ncu")
     if found:
         return found
-    homes = [Path(h) for h in (os.environ.get("CUDA_HOME"), "/usr/local/cuda") if h]
+    homes = [Path(h) for h in (os.environ.get("CUDA_HOME"), DEFAULT_CUDA_HOME) if h]
     for home in homes:
         if (home / "bin" / "ncu").is_file():
             return str(home / "bin" / "ncu")
