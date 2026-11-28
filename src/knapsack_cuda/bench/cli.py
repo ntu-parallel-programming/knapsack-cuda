@@ -8,7 +8,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-from knapsack_cuda.backends import BACKEND_NAMES, BASELINE_BACKENDS, CUDA_BACKENDS, GPU_BACKENDS
+from knapsack_cuda.backends import (
+    BACKEND_NAMES,
+    BASELINE_BACKENDS,
+    CUDA_BACKENDS,
+    EXTRA_BASELINE_BACKENDS,
+    EXTRA_CUDA_BACKENDS,
+    GPU_BACKENDS,
+)
 from knapsack_cuda.bench.runner import STATUSES, CudaContextLost, run
 
 # Exit code of a run whose CUDA context was lost (EX_TEMPFAIL): the parent
@@ -88,7 +95,7 @@ def _run_isolated(argv: list[str]) -> int:
     context of its process only, so the baseline rows stay valid.
     """
     first_failure = 0
-    for group in (BASELINE_BACKENDS, CUDA_BACKENDS):
+    for group in ((*BASELINE_BACKENDS, *EXTRA_BASELINE_BACKENDS), (*CUDA_BACKENDS, *EXTRA_CUDA_BACKENDS)):
         cmd = [sys.executable, "-m", "knapsack_cuda.bench.cli", *argv, "--backends", ",".join(group), "--single-process"]
         code = subprocess.run(cmd).returncode
         relaunches = 0

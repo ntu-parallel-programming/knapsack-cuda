@@ -223,3 +223,68 @@ class TorchNaiveBackend(Backend):
                 delta = prev - v_prev + z[:, i - 1 : i]
                 out[:, i - 1] = (Ed[:, i] * q + E[:, i] * delta * self._dq_dv(q, gamma, regularizer)).sum(dim=-1)
             return out
+
+
+class _CudaGraph:
+    """Capture ``fn`` once into a CUDA graph and replay it (``torch.cuda.CUDAGraph``)."""
+
+    def __init__(self, torch, fn):
+        # Warm up on a side stream (required before capture), free the warm-up memory, then capture.
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            fn()
+        torch.cuda.current_stream().wait_stream(stream)
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        self.graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(self.graph):
+            self.output = fn()
+
+    def replay(self):
+        self.graph.replay()
+        return self.output
+
+
+class TorchGraphBackend(TorchNaiveBackend):
+    """The PyTorch baseline with each ``step`` captured once into a CUDA graph and then replayed.
+
+    A graph removes the CPU cost of launching the O(n) small kernels per sweep, the main overhead of the
+    eager version. The graph is captured on the first ``step`` with given input tensors (the untimed
+    warm-up call of the benchmark) and replayed while the same tensors are passed. It reads its inputs
+    from, and writes its output to, fixed addresses, so the returned tensor is overwritten by the next
+    replay. Only ``step`` uses a graph, the other ops run eagerly.
+    """
+
+    name = "torch_graph"
+    # The eager step plus the graph's private memory pool.
+    RESIDENT_TABLES = {**TorchNaiveBackend.RESIDENT_TABLES, "step": 7.5}
+
+    def __init__(self, device: str = "cpu", dtype: str = "float64", threads: int | None = None, graph_factory=None):
+        if device != "cuda" and graph_factory is None:
+            raise BackendUnavailable("torch_graph needs CUDA graphs (device cuda)")
+        super().__init__(device, dtype, threads)
+        self._graph_factory = graph_factory or (lambda fn: _CudaGraph(self.torch, fn))
+        self._cached = None  # (theta, weights, z, regularizer, gamma, graph)
+
+    def step(self, inputs: Inputs, z, regularizer: str, gamma: float):
+        cached = self._cached
+        # Identity of the tensors (not their id(), which can be reused), so a graph never replays on stale addresses.
+        if cached is None or not (
+            cached[0] is inputs.theta and cached[1] is inputs.weights and cached[2] is z
+            and cached[3] == regularizer and cached[4] == gamma
+        ):  # fmt: skip
+            self.release()
+            eager = super().step
+            graph = self._graph_factory(lambda: eager(inputs, z, regularizer, gamma))
+            self._cached = cached = (inputs.theta, inputs.weights, z, regularizer, gamma, graph)
+        return cached[5].replay()
+
+    def release(self) -> None:
+        """Drop the captured graph and its memory (the runner calls this after each shape)."""
+        self._cached = None
+        if self._device.type == "cuda":
+            self.torch.cuda.empty_cache()
+
+    def describe(self, op: str) -> str:
+        return "cuda_graph" if op == "step" else "eager"
