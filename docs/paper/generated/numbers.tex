@@ -619,24 +619,26 @@
 \expandafter\def\csname pn@rule.gridmin\endcsname{8\,192}% fixed rule: narrowest row (columns) that gets a grid launch
 \expandafter\def\csname pn@tie.batch\endcsname{4096}% tie check batch
 \expandafter\def\csname pn@tie.eps\endcsname{$10^{-12}$}% perturbation of theta in the tie check
-\expandafter\def\csname pn@tie.gini.edgeshare\endcsname{68}% gini: % of instances with a live cell (E > 0) at the saturation boundary
+\expandafter\def\csname pn@tie.gini.edgeshare\endcsname{68}% gini: % of instances with a live cell (E > 0) at the saturation boundary, up to rounding
 \expandafter\def\csname pn@tie.gini.movededge\endcsname{100}% gini: % of the instances whose VJP moves that have a live cell at the saturation boundary
 \expandafter\def\csname pn@tie.gini.share\endcsname{39}% gini: % of instances whose VJP moves > 1e-6
 \expandafter\def\csname pn@tie.gini.vjp\endcsname{$4.2\times10^{-1}$}% gini: largest VJP change
 \expandafter\def\csname pn@tie.gini.y\endcsname{$8.9\times10^{-13}$}% gini: largest change of y
-\expandafter\def\csname pn@tie.gini.zeroonly\endcsname{831}% gini: instances whose only exact coincidences are live cells with delta = 0
-\expandafter\def\csname pn@tie.gini.zeroonlymoved\endcsname{0}% gini: of those, instances whose VJP moves > 1e-6
+\expandafter\def\csname pn@tie.gini.zeroshare\endcsname{61}% gini: % of instances with a live cell at delta = 0, up to rounding
+\expandafter\def\csname pn@tie.ginishift.edgeshare\endcsname{0}% ginishift: % of instances with a live cell (E > 0) at the saturation boundary, up to rounding
+\expandafter\def\csname pn@tie.ginishift.share\endcsname{0}% ginishift: % of instances whose VJP moves > 1e-6
+\expandafter\def\csname pn@tie.ginishift.vjp\endcsname{$3.5\times10^{-13}$}% ginishift: largest VJP change
+\expandafter\def\csname pn@tie.ginishift.y\endcsname{$8.8\times10^{-13}$}% ginishift: largest change of y
+\expandafter\def\csname pn@tie.ginishift.zeroshare\endcsname{56}% ginishift: % of instances with a live cell at delta = 0, up to rounding
 \expandafter\def\csname pn@tie.n\endcsname{50}% tie check n
 \expandafter\def\csname pn@tie.shannon.share\endcsname{0}% shannon: % of instances whose VJP moves > 1e-6
 \expandafter\def\csname pn@tie.shannon.vjp\endcsname{$3.7\times10^{-14}$}% shannon: largest VJP change
 \expandafter\def\csname pn@tie.shannon.y\endcsname{$2.1\times10^{-13}$}% shannon: largest change of y
-\expandafter\def\csname pn@tie.tsallis.edgeshare\endcsname{91}% tsallis: % of instances with a live cell (E > 0) at the saturation boundary
-\expandafter\def\csname pn@tie.tsallis.movededge\endcsname{n/a}% tsallis: % of the instances whose VJP moves that have a live cell at the saturation boundary
+\expandafter\def\csname pn@tie.tsallis.edgeshare\endcsname{91}% tsallis: % of instances with a live cell (E > 0) at the saturation boundary, up to rounding
 \expandafter\def\csname pn@tie.tsallis.share\endcsname{0}% tsallis: % of instances whose VJP moves > 1e-6
 \expandafter\def\csname pn@tie.tsallis.vjp\endcsname{$2.1\times10^{-9}$}% tsallis: largest VJP change
 \expandafter\def\csname pn@tie.tsallis.y\endcsname{$3.6\times10^{-13}$}% tsallis: largest change of y
-\expandafter\def\csname pn@tie.tsallis.zeroonly\endcsname{17}% tsallis: instances whose only exact coincidences are live cells with delta = 0
-\expandafter\def\csname pn@tie.tsallis.zeroonlymoved\endcsname{0}% tsallis: of those, instances whose VJP moves > 1e-6
+\expandafter\def\csname pn@tie.tsallis.zeroshare\endcsname{13}% tsallis: % of instances with a live cell at delta = 0, up to rounding
 \expandafter\def\csname pn@var.repeats.min\endcsname{3}% fewest timed calls of a measured row
 \expandafter\def\csname pn@var.spread50\endcsname{5}% GPU step rows of suites a+b: median of (p90-p10)/median in %
 \expandafter\def\csname pn@var.spread90\endcsname{38}% GPU step rows of suites a+b: 90th percentile of (p90-p10)/median in %

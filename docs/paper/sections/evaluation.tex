@@ -343,18 +343,23 @@ Table~\ref{tab:accuracy} reports the error of L4 against Numba-Opt in FP64, whic
 official code to \pn{acc.official}. In FP64, values and layer outputs agree to within
 \pn{acc.fp64.valuey.max} for all regularizers, and the Shannon VJP to \pn{acc.shannon.fp64.vjp}. The Gini VJP differs by up to
 \pn{acc.gini.fp64.vjp} in FP64, and PyTorch in FP64 differs from the CPU by a similar \pn{acc.gini.pt}. We
-attribute this to the saturation of the Gini choice probability. With $\delta=V_{\text{skip}}-V_{\text{pick}}$,
-the probability of picking the item is $Q=\min(\max((\gamma-\delta)/(2\gamma),0),1)$. It reaches 0 or 1 at
-$|\delta|=\gamma$, where its derivative jumps from $1/(2\gamma)$ to 0, so the VJP is discontinuous there.
-Equal options ($\delta=0$) give $Q=1/2$ and lie inside the smooth range. Since item values are integers
-and $\gamma=5$, $\delta$ often equals $\pm\gamma$ exactly. In one random perturbation of $\theta$ by about
-\pn{tie.eps} ($B=\pn{tie.batch}$, $n=\pn{tie.n}$), the VJP of the CPU reference itself changes by more
-than $10^{-6}$ in \pn{tie.gini.share}\% of the instances and by up to \pn{tie.gini.vjp}, while the layer
-output moves by only \pn{tie.gini.y}. Of the instances that change, \pn{tie.gini.movededge}\% have a cell
-with nonzero marginal probability at $|\delta|=\gamma$. Of the \pn{tie.gini.zeroonly} instances whose
-only exact coincidences are equal options, \pn{tie.gini.zeroonlymoved} change. Any change of rounding,
-such as the fused multiply-add of the GPU, can move $\delta$ to either side of such a boundary, which also
-explains the large FP32 Gini VJP error. The Tsallis probability saturates as well, at $|\delta|=2\gamma$,
-in \pn{tie.tsallis.edgeshare}\% of the instances, but its derivative falls to 0 continuously there. The
-same perturbation therefore moves the Tsallis VJP by only \pn{tie.tsallis.vjp}, the same order as its
-FP64 error in the table, and the Shannon VJP by \pn{tie.shannon.vjp}.
+attribute this to the saturation of the Gini choice probability. For cell $(i,c)$, let
+$\delta=V[i-1,c]-\theta_i-V[i-1,c-w_i]$ be the advantage of skipping item $i$ over taking it. The Gini
+regularizer gives $Q[i,c]=\min(\max((\gamma-\delta)/(2\gamma),0),1)$, which reaches 0 or 1 at
+$|\delta|=\gamma$. There its derivative with respect to $\theta_i$ jumps from $1/(2\gamma)$ to 0, so the
+VJP is discontinuous. Equal options ($\delta=0$) give $Q[i,c]=1/2$, inside the smooth range. Since item
+values are integers and $\gamma=5$, $\delta$ often equals $\pm\gamma$ up to rounding. In one random
+perturbation of $\theta$ by about \pn{tie.eps} ($B=\pn{tie.batch}$, $n=\pn{tie.n}$), the VJP of the CPU
+reference itself changes by more than $10^{-6}$ in \pn{tie.gini.share}\% of the instances and by up to
+\pn{tie.gini.vjp}, while the layer output moves by only \pn{tie.gini.y}. A cell with nonzero marginal
+probability at $|\delta|=\gamma$ occurs in \pn{tie.gini.edgeshare}\% of the instances and in
+\pn{tie.gini.movededge}\% of those that change. With $\gamma=5+2^{-10}$, off the integers,
+\pn{tie.ginishift.edgeshare}\% of the instances have such a cell while \pn{tie.ginishift.zeroshare}\% still
+have one at $\delta=0$, and the same perturbation moves the VJP by at most \pn{tie.ginishift.vjp}. Any
+change of rounding, such as the fused multiply-add of the GPU, can move $\delta$ across such a boundary,
+which also explains the large FP32 Gini VJP error. The 1.5-Tsallis probability saturates at
+$|\delta|=2\gamma$, and \pn{tie.tsallis.edgeshare}\% of the instances have a live cell there. Its
+derivative goes to 0 continuously, as $\sqrt{1-Q[i,c]}$, but in FP64 $Q[i,c]$ rounds to 1 once
+$1-Q[i,c]$ falls below about $10^{-16}$, so the computed derivative still drops from about $10^{-9}$ to 0.
+This rounding floor sets the Tsallis VJP change under the same perturbation, \pn{tie.tsallis.vjp}, which
+is of the same order as its FP64 error in the table. The Shannon VJP moves by \pn{tie.shannon.vjp}.
