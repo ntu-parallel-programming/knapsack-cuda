@@ -96,12 +96,14 @@ def test_gpu_speedups_compare_the_same_precision(data):
 
 def test_numbers_cover_the_paper_and_are_latex_safe(data):
     df, envs, profile = data
-    tie = {"gini": {"max_vjp_change": 0.43, "share_changed": 0.39, "max_y_change": 9e-13}}
+    tie = {"gini": {"max_vjp_change": 0.43, "share_changed": 0.39, "max_y_change": 9e-13, "share_at_edge": 0.68,
+                    "changed_at_edge": 1.0, "zero_only": 831, "zero_only_changed": 0}}  # fmt: skip
     nums = paper.paper_numbers(df, envs["rtx4090"], profile, PROFILE_ENV, "rtx4090", tie)
     for key in ["a.knap.l4.fp32.median", "a.knap.l4.fp32.max", "a.knap.l4.fp32.slow", "b.knap.l4.fp64.median",
                 "a.topk.l4.fp64.median", "a.knap.l4pt.fp32.median", "ex.256.100.l4.fp32", "b.big.l4l3.fp32",
                 "abl.l4.fp32.max", "abl.l2.fp64.min", "prof.dram.l2.min", "prof.ratio.median", "cpu.large.toppenalty",
-                "cpu.weak.top", "acc.gini.fp64.vjp", "acc.official", "tie.gini.vjp", "env.gpu", "cases.total"]:  # fmt: skip
+                "cpu.weak.top", "acc.gini.fp64.vjp", "acc.official", "tie.gini.vjp", "tie.gini.movededge",
+                "tie.gini.zeroonly", "env.gpu", "cases.total"]:  # fmt: skip
         assert key in nums, key
     assert nums["env.gpu"][0] == "RTX 4090"
     assert nums["env.ncu"][0] == "2024.3.2"
@@ -172,6 +174,26 @@ def test_tie_sensitivity_small_problem(monkeypatch):
     result = paper.tie_sensitivity("shannon", shape=("knapsack", 4, 6, 16))
     assert set(result) == {"max_vjp_change", "share_changed", "max_y_change"}
     assert result["max_vjp_change"] < 1e-6 and np.isfinite(result["max_y_change"])
+
+
+def test_tie_sensitivity_reports_saturation_for_sparse_regularizers():
+    result = paper.tie_sensitivity("gini", shape=("knapsack", 8, 6, 16))
+    assert {"share_at_edge", "changed_at_edge", "zero_only", "zero_only_changed"} <= set(result)
+    assert 0 <= result["share_at_edge"] <= 1 and result["zero_only_changed"] <= result["zero_only"]
+
+
+def test_coincidences_find_the_saturation_boundary_and_equal_options():
+    # One instance, one item of weight 1, capacity 2: cell (1, c) compares V[0, c] with theta + V[0, c - 1].
+    V = np.zeros((2, 2, 3))
+    E = np.zeros((2, 2, 3))
+    E[:, 1, 1] = 1.0  # only cell (1, 1) carries probability mass
+    theta = np.array([[5.0], [0.0]])  # delta = -5 (on the Gini boundary for gamma = 5) and delta = 0
+    weights = np.array([[1], [1]])
+    at_edge, at_zero = paper._coincidences(V, E, theta, weights, 2, 5.0)
+    assert at_edge.tolist() == [True, False] and at_zero.tolist() == [False, True]
+    E[:, 1, 1] = 0.0  # without mass the cell does not enter the VJP
+    at_edge, at_zero = paper._coincidences(V, E, theta, weights, 2, 5.0)
+    assert not at_edge.any() and not at_zero.any()
 
 
 def test_cpu_best_uses_fp64_when_it_beats_fp32(data):

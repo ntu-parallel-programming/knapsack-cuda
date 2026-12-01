@@ -179,16 +179,52 @@ def _one(df: pd.DataFrame, **eq) -> pd.Series | None:
     return None if sub.empty else sub.iloc[0]
 
 
-def tie_sensitivity(regularizer: str, *, shape=TIE_SHAPE, eps: float = TIE_EPS, seed: int = 3) -> dict:
-    """How much the reference VJP (Numba-Opt, FP64) moves when ``theta`` moves by about ``eps``.
+# |delta| at which the pick probability of a sparse regularizer reaches 0 or 1, in units of gamma
+# (dp_cells.h: Gini q = clip((gamma - delta) / (2 gamma), 0, 1), 1.5-Tsallis saturates at |delta| = 2 gamma).
+SATURATION = {"gini": 1.0, "tsallis": 2.0}
+BOUNDARY_TOL = 1e-9
 
-    The benchmark's ``theta`` are integers, so with sparse regularizers several items can tie exactly.
-    Returns the largest VJP change, the share of instances whose VJP changes by more than ``1e-6``,
-    and the largest change of the layer output ``y``.
+
+def _coincidences(V, E, theta, weights, capacity: int, edge: float | None) -> tuple[np.ndarray, np.ndarray]:
+    """Per instance: does a cell with nonzero marginal probability ``E`` have ``delta`` exactly at the
+    saturation boundary ``|delta| = edge`` (first array), or exactly at ``delta = 0`` (second array)?
+
+    ``delta = V[i-1, c] - (theta_i + V[i-1, c - w_i])`` is the difference between skipping and picking item
+    ``i`` in cell ``(i, c)``. Only cells with ``E > 0`` enter the VJP.
+    """
+    batch, n = theta.shape
+    cols = np.arange(capacity + 1)
+    at_edge = np.zeros(batch, dtype=bool)
+    at_zero = np.zeros(batch, dtype=bool)
+    for i in range(1, n + 1):
+        src = cols[None, :] - weights[:, i - 1][:, None]
+        prev = V[:, i - 1, :]
+        with np.errstate(invalid="ignore"):
+            pick = theta[:, i - 1][:, None] + np.take_along_axis(prev, np.clip(src, 0, None), axis=1)
+            delta = prev - pick
+            live = (src >= 0) & (E[:, i, :] > 0) & np.isfinite(delta)
+            at_zero |= (live & (np.abs(delta) < BOUNDARY_TOL)).any(axis=1)
+            if edge is not None:
+                at_edge |= (live & (np.abs(np.abs(delta) - edge) < BOUNDARY_TOL)).any(axis=1)
+    return at_edge, at_zero
+
+
+def tie_sensitivity(regularizer: str, *, shape=TIE_SHAPE, eps: float = TIE_EPS, seed: int = 3) -> dict:
+    """How much the reference VJP (Numba-Opt, FP64) moves when ``theta`` moves by about ``eps``, and why.
+
+    The benchmark's ``theta`` are integers and ``gamma`` is 5, so the difference ``delta`` between skipping
+    and picking an item often hits special values exactly. For the sparse regularizers the pick probability
+    saturates at 0 or 1 at ``|delta| = SATURATION * gamma``. The Gini probability is piecewise linear, so its
+    derivative, and with it the VJP, jumps there. The 1.5-Tsallis derivative falls to 0 continuously.
+
+    Returns the largest VJP change, the share of instances whose VJP changes by more than ``1e-6``, the
+    largest change of the layer output ``y`` and, for the sparse regularizers, how the changed instances
+    relate to cells at the saturation boundary and at equal options (``delta = 0``).
     """
     from knapsack_cuda.backends import get_backend
     from knapsack_cuda.problems import Problem, case_seed, make_problem
 
+    gamma = 5.0
     constraint, batch, n, capacity = shape
     backend = get_backend("numba_opt", dtype="float64")
     problem = make_problem(constraint, batch, n, capacity, case_seed(constraint, batch, n, capacity))
@@ -197,16 +233,30 @@ def tie_sensitivity(regularizer: str, *, shape=TIE_SHAPE, eps: float = TIE_EPS, 
     moved = Problem(problem.theta + noise, problem.weights, problem.capacity, problem.constraint, problem.seed)
 
     def run(p):
-        state = backend.layer(backend.value(backend.prepare(p), regularizer, 5.0))
-        return backend.to_numpy(backend.vjp(state, backend.to_device(z))), backend.to_numpy(state.y)
+        state = backend.layer(backend.value(backend.prepare(p), regularizer, gamma))
+        return state, backend.to_numpy(backend.vjp(state, backend.to_device(z))), backend.to_numpy(state.y)
 
-    (vjp0, y0), (vjp1, y1) = run(problem), run(moved)
+    (state, vjp0, y0), (_, vjp1, y1) = run(problem), run(moved)
     change = np.abs(vjp0 - vjp1)
-    return {
+    changed = change.max(axis=1) > 1e-6
+    result = {
         "max_vjp_change": float(change.max()),
-        "share_changed": float((change.max(axis=1) > 1e-6).mean()),
+        "share_changed": float(changed.mean()),
         "max_y_change": float(np.abs(y0 - y1).max()),
     }
+    if regularizer in SATURATION:
+        at_edge, at_zero = _coincidences(
+            backend.to_numpy(state.V), backend.to_numpy(state.E), np.asarray(problem.theta, dtype=float),
+            np.asarray(problem.weights), capacity, SATURATION[regularizer] * gamma,
+        )  # fmt: skip
+        zero_only = at_zero & ~at_edge
+        result.update(
+            share_at_edge=float(at_edge.mean()),
+            changed_at_edge=float(at_edge[changed].mean()) if changed.any() else math.nan,
+            zero_only=int(zero_only.sum()),
+            zero_only_changed=int((zero_only & changed).sum()),
+        )
+    return result
 
 
 # -- numbers ------------------------------------------------------------------------------------
@@ -686,6 +736,15 @@ def paper_numbers(
             nums.put(f"tie.{reg}.vjp", fmt_sci(result["max_vjp_change"]), f"{reg}: largest VJP change")
             nums.put(f"tie.{reg}.share", fmt_pct(100 * result["share_changed"]), f"{reg}: % of instances whose VJP moves > 1e-6")
             nums.put(f"tie.{reg}.y", fmt_sci(result["max_y_change"]), f"{reg}: largest change of y")
+            if "share_at_edge" in result:
+                nums.put(f"tie.{reg}.edgeshare", fmt_pct(100 * result["share_at_edge"]),
+                         f"{reg}: % of instances with a live cell (E > 0) at the saturation boundary")  # fmt: skip
+                nums.put(f"tie.{reg}.movededge", fmt_pct(100 * result["changed_at_edge"]),
+                         f"{reg}: % of the instances whose VJP moves that have a live cell at the saturation boundary")  # fmt: skip
+                nums.put(f"tie.{reg}.zeroonly", fmt_int(result["zero_only"]),
+                         f"{reg}: instances whose only exact coincidences are live cells with delta = 0")  # fmt: skip
+                nums.put(f"tie.{reg}.zeroonlymoved", fmt_int(result["zero_only_changed"]),
+                         f"{reg}: of those, instances whose VJP moves > 1e-6")  # fmt: skip
     return nums
 
 
