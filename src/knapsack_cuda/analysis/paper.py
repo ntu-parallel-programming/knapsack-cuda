@@ -48,6 +48,8 @@ CASE = ["suite", "constraint", "regularizer", "op", "batch", "n", "capacity", "n
 # Facts about the machine that env.json does not record (reported by the authors who ran the benchmarks).
 HOST_FACTS = {"os": "Windows 11, WSL2, Ubuntu 22.04", "nvcc": "12.6 (V12.6.85)", "gxx": "11.4.0"}
 TIE_EPS = 1e-12
+TIE_GAMMA = 5.0  # the temperature of the benchmark
+TIE_GAMMA_SHIFT = 2.0**-10  # moves gamma off the integers, so delta = +-gamma no longer occurs exactly
 SHAPE_IDS = {shape: f"S{i + 1}" for i, shape in enumerate(ABLATION_SHAPES)}
 TIE_SHAPE = ("knapsack", 4096, 50, 137)
 FOLLOWUP_PREFIX = "followup_"
@@ -186,8 +188,11 @@ BOUNDARY_TOL = 1e-9
 
 
 def _coincidences(V, E, theta, weights, capacity: int, edge: float | None) -> tuple[np.ndarray, np.ndarray]:
-    """Per instance: does a cell with nonzero marginal probability ``E`` have ``delta`` exactly at the
-    saturation boundary ``|delta| = edge`` (first array), or exactly at ``delta = 0`` (second array)?
+    """Per instance: does a cell with nonzero marginal probability ``E`` have ``delta`` at the saturation
+    boundary ``|delta| = edge`` (first array), or at ``delta = 0`` (second array), up to ``BOUNDARY_TOL``?
+
+    The tolerance only absorbs rounding: in the benchmark, live cells lie either within about 1e-14 of these
+    values or more than 1e-8 away from them.
 
     ``delta = V[i-1, c] - (theta_i + V[i-1, c - w_i])`` is the difference between skipping and picking item
     ``i`` in cell ``(i, c)``. Only cells with ``E > 0`` enter the VJP.
@@ -209,22 +214,27 @@ def _coincidences(V, E, theta, weights, capacity: int, edge: float | None) -> tu
     return at_edge, at_zero
 
 
-def tie_sensitivity(regularizer: str, *, shape=TIE_SHAPE, eps: float = TIE_EPS, seed: int = 3) -> dict:
+def tie_sensitivity(
+    regularizer: str, *, shape=TIE_SHAPE, eps: float = TIE_EPS, seed: int = 3, gamma: float = TIE_GAMMA
+) -> dict:
     """How much the reference VJP (Numba-Opt, FP64) moves when ``theta`` moves by about ``eps``, and why.
 
     The benchmark's ``theta`` are integers and ``gamma`` is 5, so the difference ``delta`` between skipping
-    and picking an item often hits special values exactly. For the sparse regularizers the pick probability
-    saturates at 0 or 1 at ``|delta| = SATURATION * gamma``. The Gini probability is piecewise linear, so its
-    derivative, and with it the VJP, jumps there. The 1.5-Tsallis derivative falls to 0 continuously.
+    and taking an item often equals special values up to rounding. For the sparse regularizers the pick
+    probability saturates at 0 or 1 at ``|delta| = SATURATION * gamma``. The Gini probability is piecewise
+    linear, so its derivative, and with it the VJP, jumps there. The 1.5-Tsallis derivative goes to 0
+    continuously, as ``sqrt(1 - q)``, but in FP64 ``q`` rounds to 1 once ``1 - q`` is below about 1e-16, so
+    the computed derivative still drops from about 1e-9 to 0. Running with ``gamma`` off the integers
+    removes the boundary cells and leaves the cells with ``delta = 0``.
 
     Returns the largest VJP change, the share of instances whose VJP changes by more than ``1e-6``, the
-    largest change of the layer output ``y`` and, for the sparse regularizers, how the changed instances
-    relate to cells at the saturation boundary and at equal options (``delta = 0``).
+    largest change of the layer output ``y`` and, for the sparse regularizers, the share of instances with
+    a live cell at the saturation boundary or at ``delta = 0``, and the share of the changed instances that
+    have a boundary cell.
     """
     from knapsack_cuda.backends import get_backend
     from knapsack_cuda.problems import Problem, case_seed, make_problem
 
-    gamma = 5.0
     constraint, batch, n, capacity = shape
     backend = get_backend("numba_opt", dtype="float64")
     problem = make_problem(constraint, batch, n, capacity, case_seed(constraint, batch, n, capacity))
@@ -249,14 +259,20 @@ def tie_sensitivity(regularizer: str, *, shape=TIE_SHAPE, eps: float = TIE_EPS, 
             backend.to_numpy(state.V), backend.to_numpy(state.E), np.asarray(problem.theta, dtype=float),
             np.asarray(problem.weights), capacity, SATURATION[regularizer] * gamma,
         )  # fmt: skip
-        zero_only = at_zero & ~at_edge
         result.update(
             share_at_edge=float(at_edge.mean()),
+            share_at_zero=float(at_zero.mean()),
             changed_at_edge=float(at_edge[changed].mean()) if changed.any() else math.nan,
-            zero_only=int(zero_only.sum()),
-            zero_only_changed=int((zero_only & changed).sum()),
         )
     return result
+
+
+def tie_checks(**kwargs) -> dict:
+    """The perturbation checks quoted by the paper: every regularizer at ``TIE_GAMMA``, and Gini with
+    ``gamma`` moved off the integers (key ``ginishift``)."""
+    checks = {reg: tie_sensitivity(reg, **kwargs) for reg in ("shannon", "gini", "tsallis")}
+    checks["ginishift"] = tie_sensitivity("gini", gamma=TIE_GAMMA + TIE_GAMMA_SHIFT, **kwargs)
+    return checks
 
 
 # -- numbers ------------------------------------------------------------------------------------
@@ -738,13 +754,12 @@ def paper_numbers(
             nums.put(f"tie.{reg}.y", fmt_sci(result["max_y_change"]), f"{reg}: largest change of y")
             if "share_at_edge" in result:
                 nums.put(f"tie.{reg}.edgeshare", fmt_pct(100 * result["share_at_edge"]),
-                         f"{reg}: % of instances with a live cell (E > 0) at the saturation boundary")  # fmt: skip
-                nums.put(f"tie.{reg}.movededge", fmt_pct(100 * result["changed_at_edge"]),
-                         f"{reg}: % of the instances whose VJP moves that have a live cell at the saturation boundary")  # fmt: skip
-                nums.put(f"tie.{reg}.zeroonly", fmt_int(result["zero_only"]),
-                         f"{reg}: instances whose only exact coincidences are live cells with delta = 0")  # fmt: skip
-                nums.put(f"tie.{reg}.zeroonlymoved", fmt_int(result["zero_only_changed"]),
-                         f"{reg}: of those, instances whose VJP moves > 1e-6")  # fmt: skip
+                         f"{reg}: % of instances with a live cell (E > 0) at the saturation boundary, up to rounding")  # fmt: skip
+                nums.put(f"tie.{reg}.zeroshare", fmt_pct(100 * result["share_at_zero"]),
+                         f"{reg}: % of instances with a live cell at delta = 0, up to rounding")  # fmt: skip
+                if np.isfinite(result["changed_at_edge"]):
+                    nums.put(f"tie.{reg}.movededge", fmt_pct(100 * result["changed_at_edge"]),
+                             f"{reg}: % of the instances whose VJP moves that have a live cell at the saturation boundary")  # fmt: skip
     return nums
 
 
