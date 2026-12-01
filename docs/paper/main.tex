@@ -9,10 +9,10 @@
 
 \ifsubmission
   %% The course requires visible line numbers in the submission, hence the review option.
-  \documentclass[sigplan,10pt,anonymous,review]{acmart}
+  \documentclass[sigplan,10pt,anonymous,review,balance=false]{acmart}
   \settopmatter{printfolios=true,printccs=false,printacmref=false}
 \else
-  \documentclass[sigplan,10pt]{acmart}
+  \documentclass[sigplan,10pt,balance=false]{acmart}
 \fi
 
 \acmConference[NTU-PP-MiniConf '26]{NTU Parallel Programming Mini-Conference}{December 2026}
