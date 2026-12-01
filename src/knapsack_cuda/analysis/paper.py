@@ -48,6 +48,7 @@ CASE = ["suite", "constraint", "regularizer", "op", "batch", "n", "capacity", "n
 # Facts about the machine that env.json does not record (reported by the authors who ran the benchmarks).
 HOST_FACTS = {"os": "Windows 11, WSL2, Ubuntu 22.04", "nvcc": "12.6 (V12.6.85)", "gxx": "11.4.0"}
 TIE_EPS = 1e-12
+SHAPE_KEY = ["suite", "constraint", "regularizer", "batch", "n", "capacity", "dtype"]
 TIE_GAMMA = 5.0  # the temperature of the benchmark
 TIE_GAMMA_SHIFT = 2.0**-10  # moves gamma off the integers, so delta = +-gamma no longer occurs exactly
 SHAPE_IDS = {shape: f"S{i + 1}" for i, shape in enumerate(ABLATION_SHAPES)}
@@ -56,25 +57,27 @@ FOLLOWUP_PREFIX = "followup_"
 # Fixed and tuned launches are compared on steps of at least this many milliseconds. Shorter steps vary
 # by tens of percent between the two runs even when both use the same launch, longer ones by about 1%.
 HEUR_MIN_MS = 1.0
+# L4 against L3 with identical launches: very short steps (host work shows) and longer ones (it does not).
+TINY_MS, LONGER_MS = 0.1, 0.2
 PYTORCH = ("torch_naive", "torch_graph")
 
 
 # -- formatting ---------------------------------------------------------------------------------
 def fmt_x(value: float) -> str:
-    """Speedups and ratios: two significant digits below 10, whole numbers above."""
+    """Speedups and ratios: two significant digits below 10 (trailing zeros kept, 0.40), whole numbers above."""
     if value is None or not np.isfinite(value):
         return "n/a"
-    if value >= 10:
+    if value >= 9.95:
         return f"{value:.0f}"
-    return f"{float(f'{value:.2g}'):g}"
+    return f"{value:#.2g}".rstrip(".")
 
 
 def fmt_ms(value: float) -> str:
-    """Times: three significant digits, thin-space thousands separator."""
+    """Times: three significant digits, thin-space thousands separator from five digits on."""
     if value is None or not np.isfinite(value):
         return "n/a"
     if value >= 1000:
-        return f"{value:,.0f}".replace(",", "\\,")
+        return fmt_int(round(value))
     return f"{float(f'{value:.3g}'):g}"
 
 
@@ -85,6 +88,9 @@ def fmt_pct(value: float) -> str:
 
 
 def fmt_int(value: float) -> str:
+    """Integers, with a thin-space thousands separator from five digits on (4096, 30\\,000)."""
+    if abs(int(value)) < 10_000:
+        return str(int(value))
     return f"{int(value):,}".replace(",", "\\,")
 
 
@@ -223,8 +229,10 @@ def tie_sensitivity(
     and taking an item often equals special values up to rounding. For the sparse regularizers the pick
     probability saturates at 0 or 1 at ``|delta| = SATURATION * gamma``. The Gini probability is piecewise
     linear, so its derivative, and with it the VJP, jumps there. The 1.5-Tsallis derivative goes to 0
-    continuously, as ``sqrt(1 - q)``, but in FP64 ``q`` rounds to 1 once ``1 - q`` is below about 1e-16, so
-    the computed derivative still drops from about 1e-9 to 0. Running with ``gamma`` off the integers
+    continuously, as ``sqrt(q)`` at ``delta = 2 gamma``. There, however, ``q = (1 + c sqrt(2 - c^2)) / 2`` with
+    ``c`` close to -1 cancels in FP64, so a cell on that boundary up to rounding gets ``q = 0`` or ``q = 2^-54``
+    from its last bit, and the computed derivative jumps between 0 and ``2^-27 / gamma``, about 1.5e-9. On the
+    ``q -> 1`` side ``q`` rounds to exactly 1 and does not flip. Running with ``gamma`` off the integers
     removes the boundary cells and leaves the cells with ``delta = 0``.
 
     Returns the largest VJP change, the share of instances whose VJP changes by more than ``1e-6``, the
@@ -353,6 +361,11 @@ def paper_numbers(
     nums.put("method.maxcall", f"{args.get('max_call_seconds', 60):g}", "env.json cli_args.max_call_seconds")
     nums.put("method.mintotal", f"{args.get('min_total_seconds', 0.5):g}", "env.json cli_args.min_total_seconds")
     nums.put("method.memfrac", f"{100 * args.get('mem_fraction', 0.8):.0f}", "env.json cli_args.mem_fraction (%)")
+    errors = tagged["error"] if "error" in tagged.columns else pd.Series([], dtype="string")
+    budgets = errors.astype("string").str.extract(r"budget ([0-9.]+) GiB")[0].dropna().astype(float)
+    if len(budgets):
+        nums.put("method.budget.min", f"{budgets.min():.0f}", "smallest memory budget (GiB) in the reasons of unmeasured rows")
+        nums.put("method.budget.max", f"{budgets.max():.0f}", "largest memory budget (GiB) in those reasons")
     for suite in ("a", "b", "ablation", "cpu_scaling"):
         nums.put(f"cases.{suite.replace('_', '')}", fmt_int((tagged["suite"] == suite).sum()), f"rows of suite {suite}")
     nums.put("cases.total", fmt_int(len(tagged)), "rows of all suites")
@@ -380,21 +393,24 @@ def paper_numbers(
         rows = allsp[(allsp["suite"] == "a") & (allsp["dtype"] == dtype)]["speedup"]
         nums.put(f"a.l4.{PRECISION[dtype].lower()}.slow", fmt_pct((rows < 1).mean() * 100),
                  f"suite a step cuda_v3 {dtype}: % slower than best numba_opt")  # fmt: skip
+    batch_stats = {}
     for key, suite, constraint in WORKLOADS[:2]:
         rows = allsp[(allsp["suite"] == suite) & (allsp["constraint"] == constraint)]
         for (dtype, batch), group in rows.groupby(["dtype", "batch"]):
             st = _summary_stats(group["speedup"])
+            batch_stats[(key, int(batch), dtype)] = st
             p = PRECISION[dtype].lower()
             nums.put(f"{key}.l4.{p}.b{batch}.median", fmt_x(st["median"]), f"{key} step cuda_v3 {dtype} B={batch}: median speedup")
             nums.put(f"{key}.l4.{p}.b{batch}.slow", fmt_pct(st["slow"]), f"{key} step cuda_v3 {dtype} B={batch}: % slower")
     steps = ok_rows(tagged)
-    steps = steps[steps["suite"].isin(["a", "b"]) & (steps["op"] == "step") & (steps["device"] == "cuda")]
+    steps = steps[steps["backend"].str.startswith("cuda_v") & (steps["op"] == "step")
+                  & steps["suite"].astype("string").str.removeprefix(FOLLOWUP_PREFIX).isin(["a", "b"])]  # fmt: skip
     spread = (steps["p90_ms"] - steps["p10_ms"]) / steps["median_ms"] * 100
-    nums.put("var.spread50", fmt_pct(spread.median()), "GPU step rows of suites a+b: median of (p90-p10)/median in %")
-    nums.put("var.spread90", fmt_pct(spread.quantile(0.9)), "GPU step rows of suites a+b: 90th percentile of (p90-p10)/median in %")
+    nums.put("var.spread50", fmt_x(spread.median()), "step rows of our CUDA levels (suites a+b and follow-up): median of (p90-p10)/median in %")
+    nums.put("var.spread90", fmt_pct(spread.quantile(0.9)), "same rows: 90th percentile of (p90-p10)/median in %")
     short = steps["median_ms"] < 1.0
     nums.put("var.spread90.short", fmt_pct(spread[short].quantile(0.9)), "same, steps under 1 ms only")
-    nums.put("var.spread90.long", fmt_pct(spread[~short].quantile(0.9)), "same, steps of at least 1 ms only")
+    nums.put("var.spread90.long", fmt_x(spread[~short].quantile(0.9)), "same, steps of at least 1 ms only")
     nums.put("var.repeats.min", str(int(tagged.loc[tagged["status"] == "ok", "repeats"].min())), "fewest timed calls of a measured row")
     # PyTorch: L4 over the faster of eager and graph replay, and graph replay over eager.
     l4pt = pair_speedups(df, tag, "cuda_v3", PYTORCH)
@@ -431,6 +447,13 @@ def paper_numbers(
         level = LEVELS[tuned].lower()
         pair = pair_speedups(df, tag, f"{tuned}_heuristic", tuned)
         pair = pair[pair["suite"].isin(["a", "b"])]
+        # A step row records only the launch of the VJP. The tuner chooses value and layer launches separately,
+        # while the fixed rule gives one launch to all three, so a pair runs the same launches only if the tuned
+        # value and layer launches (from the value and layer rows of the same case) equal the fixed one too.
+        families = _cases(df, tag)
+        families = families[(families["backend"] == tuned) & families["op"].isin(["value", "layer"])]
+        families = families.pivot_table(index=SHAPE_KEY, columns="op", values="backend_config", aggfunc="first")
+        pair = pair.merge(families, left_on=SHAPE_KEY, right_index=True, how="left")
         ratio = pair["median_ms"] / pair["over_ms"]  # fixed / tuned
         long = pair["over_ms"] >= HEUR_MIN_MS
         r = ratio[long]
@@ -438,7 +461,8 @@ def paper_numbers(
         nums.put(f"heur.{level}.median", fmt_x(r.median()), f"{tuned}: median of fixed/tuned step time on those cases")
         nums.put(f"heur.{level}.p90", fmt_x(r.quantile(0.9)), f"{tuned}: 90th percentile of fixed/tuned")
         nums.put(f"heur.{level}.max", fmt_x(r.max()), f"{tuned}: largest fixed/tuned")
-        same = pair["backend_config"] == pair["over_config"]
+        same = ((pair["backend_config"] == pair["over_config"]) & (pair["backend_config"] == pair["value"])
+                & (pair["backend_config"] == pair["layer"]))  # fmt: skip
         nums.put(f"heur.{level}.within", fmt_pct(((r > 1 / 1.1) & (r < 1.1)).mean() * 100), f"{tuned}: % of those cases within 10%")
         nums.put(f"heur.{level}.slower", fmt_pct((r >= 1.1).mean() * 100), f"{tuned}: % of those cases at least 10% slower")
         nums.put(f"heur.{level}.same", fmt_pct(same[long].mean() * 100),
@@ -453,9 +477,9 @@ def paper_numbers(
         for dtype in ("float32", "float64"):
             rd = r[pair.loc[long, "dtype"] == dtype]
             nums.put(f"heur.{level}.{PRECISION[dtype].lower()}.median", fmt_x(rd.median()), f"{tuned} {dtype}: median fixed/tuned")
-        same_short = pair[~long & (pair["backend_config"] == pair["over_config"])]
+        same_short = pair[~long & same]
         rs = same_short["median_ms"] / same_short["over_ms"]
-        nums.put(f"heur.{level}.noise.p10", fmt_x(rs.quantile(0.1)), f"{tuned}: shorter steps with the same launch, 10th percentile of the ratio")
+        nums.put(f"heur.{level}.noise.p10", fmt_x(rs.quantile(0.1)), f"{tuned}: shorter steps with the same launches, 10th percentile of the ratio")
         nums.put(f"heur.{level}.noise.p90", fmt_x(rs.quantile(0.9)), f"{tuned}: same, 90th percentile")
         if tuned == "cuda_v3" and long.any():
             worst = pair[long].loc[r.idxmax()]
@@ -472,6 +496,26 @@ def paper_numbers(
                     nums.put(f"heur.worst.{side}.blocks", blocks, f"blocks per instance of the {side} launch ({launch})")
                     nums.put(f"heur.worst.{side}.threads", threads, f"threads per block of the {side} launch ({launch})")
 
+    configs = _cases(df, tag)
+    configs = configs[configs["suite"].isin(["a", "b"]) & configs["backend"].isin(["cuda_v2", "cuda_v3"])
+                      & configs["op"].isin(["value", "layer", "step"])]  # fmt: skip
+    launches = configs.pivot_table(index=[*SHAPE_KEY, "backend"], columns="op", values="backend_config", aggfunc="first")
+    times = configs[configs["op"] == "step"].set_index([*SHAPE_KEY, "backend"])["median_ms"]
+    if {"cuda_v2", "cuda_v3"} <= set(launches.index.get_level_values("backend")):
+        l3l, l4l = launches.xs("cuda_v2", level="backend"), launches.xs("cuda_v3", level="backend")
+        both = l3l.index.intersection(l4l.index)
+        same_run = (l3l.loc[both] == l4l.loc[both]).all(axis=1)
+        t3 = times.xs("cuda_v2", level="backend").reindex(both)
+        t4 = times.xs("cuda_v3", level="backend").reindex(both)
+        ratio34 = (t4 / t3)[same_run]
+        t3s = t3[same_run]
+        nums.put("l4l3.tinyms", f"{TINY_MS:g}", "L3 step time (ms) up to which a step counts as very short")
+        nums.put("l4l3.longms", f"{LONGER_MS:g}", "L3 step time (ms) from which a step counts as longer")
+        nums.put("l4l3.tiny.median", fmt_x(ratio34[t3s <= TINY_MS].median()),
+                 "main run, identical launches: median L4/L3 step time for L3 steps of at most 0.1 ms")  # fmt: skip
+        nums.put("l4l3.tiny.cases", fmt_int((t3s <= TINY_MS).sum()), "number of those cases")
+        nums.put("l4l3.long.median", fmt_x(ratio34[t3s >= LONGER_MS].median()),
+                 "main run, identical launches: median L4/L3 step time for L3 steps of at least 0.2 ms")  # fmt: skip
     if agreement:
         nums.put("heur.agree", fmt_pct(max(*agreement, 1.0)),
                  "L3 and L4, long cases with the same launch: largest distance from 1 of the 10th or 90th percentile of fixed/tuned, % (at least 1)")  # fmt: skip
@@ -548,12 +592,22 @@ def paper_numbers(
             nums.put(f"{key}.cpu.{p}", fmt_ms(cpu_ms), f"suite a knapsack shannon step B={batch} n={n} best numba_opt {dtype}")
             nums.put(f"{key}.cputhreads.{p}", str(cpu_threads), "its thread count")
             for backend, name in (("torch_naive", "pt"), ("torch_graph", "ptg"), ("cuda_v1", "l0"), ("cuda_v2", "l3"),
-                                  ("cuda_v3", "l4")):  # fmt: skip
+                                  ("cuda_v3", "l4"), ("cuda_v2_heuristic", "l3h"), ("cuda_v3_heuristic", "l4h")):  # fmt: skip
                 nums.put(f"{key}.{name}.{p}", fmt_ms(ms("a", backend, dtype, batch, n)),
                          f"suite a knapsack shannon step B={batch} n={n} {backend} {dtype} median ms")  # fmt: skip
             nums.put(f"{key}.l4x.{p}", fmt_x(cpu_ms / ms("a", "cuda_v3", dtype, batch, n)), "speedup of that example")
     l4a = ok[(ok["suite"] == "a") & (ok["backend"] == "cuda_v3") & (ok["op"] == "step") & (ok["dtype"] == "float32")]
     nums.put("a.l4.floor", fmt_ms(l4a["median_ms"].min()), "smallest suite a step time of cuda_v3 FP32 (ms)")
+    knap32 = allsp[(allsp["suite"] == "a") & (allsp["constraint"] == "knapsack") & (allsp["dtype"] == "float32")]
+    if not knap32.empty:
+        under = knap32["median_ms"] < 1.0
+        nums.put("a.knap.l4.fp32.shortshare", fmt_pct(under.mean() * 100), "suite a knapsack cuda_v3 FP32: % of steps under 1 ms")
+        nums.put("a.knap.l4.fp32.shortmedian", fmt_x(knap32.loc[under, "speedup"].median()), "same: median speedup of the steps under 1 ms")
+        nums.put("a.knap.l4.fp32.longmedian", fmt_x(knap32.loc[~under, "speedup"].median()), "same: median speedup of the steps of at least 1 ms")
+    big = [st["median"] for (k, b, d), st in batch_stats.items() if k == "a.knap" and d == "float32" and b >= 256]
+    if big:
+        nums.put("a.knap.l4.fp32.bigmin", fmt_x(min(big)), "suite a knapsack cuda_v3 FP32: smallest per-batch median speedup for B >= 256")
+        nums.put("a.knap.l4.fp32.bigmax", fmt_x(max(big)), "suite a knapsack cuda_v3 FP32: largest per-batch median speedup for B >= 256")
 
     # Suite B: large capacity.
     cmax = int(tagged.loc[tagged["suite"] == "b", "capacity"].max()) if (tagged["suite"] == "b").any() else 0
@@ -611,6 +665,12 @@ def paper_numbers(
             label = str(s2.loc[backend, "backend_config"]).split()[0]
             nums.put(f"abl.s2.{LEVELS[backend].lower()}.threads", label.replace("block", "").replace("warp", ""),
                      f"S2 FP32 {backend}: threads per group of the VJP launch ({label})")  # fmt: skip
+    s2v = ok[(ok["suite"] == "ablation") & (ok["op"] == "value") & (ok["dtype"] == "float32") & (ok["batch"] == 1024)
+             & (ok["backend"] == "cuda_v2")]  # fmt: skip
+    if not s2v.empty:
+        label = str(s2v.iloc[0]["backend_config"]).split()[0]
+        nums.put("abl.s2.l3.valuethreads", label.replace("block", "").replace("warp", ""),
+                 f"S2 FP32 cuda_v2: threads per group of the value launch ({label})")  # fmt: skip
 
     # Hardware counters.
     if profile is not None and not profile.empty:
@@ -724,7 +784,15 @@ def paper_numbers(
             nums.put(f"lat.{name}", fmt_ms(float(latency[key])), f"latency.json {key}")
         nums.put("lat.graphx", fmt_x(float(latency["kernel_us"]) / float(latency["graph_kernel_us"])),
                  "queued kernel time from a stream over the same from a CUDA graph")  # fmt: skip
-
+        # Sensitivity: charge each GPU step the host synchronization that CUDA events do not see.
+        sync_ms = (float(latency["launch_sync_us"]) - float(latency["kernel_us"])) / 1e3
+        nums.put("lat.syncus", fmt_ms(sync_ms * 1e3), "launch_sync_us - kernel_us: host synchronization per step (us)")
+        charged = gpu_speedups(df, tag, ["cuda_v3"])
+        charged = charged[(charged["suite"] == "a") & (charged["dtype"] == "float32")]
+        for constraint, short in (("knapsack", "knap"), ("topk", "topk")):
+            rows = charged[charged["constraint"] == constraint]
+            nums.put(f"lat.charged.{short}", fmt_x((rows["cpu_ms"] / (rows["median_ms"] + sync_ms)).median()),
+                     f"suite a {constraint} FP32: median cuda_v3 speedup with the host synchronization added to each step")  # fmt: skip
     # Accuracy against the FP64 reference.
     err = ok[ok["backend"] == "cuda_v3"]
     for reg in ("shannon", "gini", "tsallis"):
@@ -1075,11 +1143,11 @@ def fig_cpu_scaling(df, tag, env):
     cs = ok[(ok["suite"] == "cpu_scaling") & (ok["op"] == "step")]
     if cs.empty:
         return None
-    fig, (ax_s, ax_w) = plt.subplots(2, 1, figsize=(COLUMN, 4.6), layout="constrained", height_ratios=(1.25, 1.0))
-    series = [
-        ("numba_opt", 256, 100, "Numba-Opt, B = 256, n = 100", "o", "-"),
-        ("numba_opt", 1, 1000, "Numba-Opt, B = 1, n = 1000, C = 100000", "^", "-"),
-        ("numba_ref", 256, 100, "Official, B = 256, n = 100", "s", "--"),
+    fig, (ax_s, ax_w) = plt.subplots(2, 1, figsize=(COLUMN, 3.6), layout="constrained", height_ratios=(1.35, 1.0))
+    series = [  # the caption gives n and C of each series
+        ("numba_opt", 256, 100, "Numba-Opt, B = 256", "o", "-"),
+        ("numba_opt", 1, 1000, "Numba-Opt, B = 1", "^", "-"),
+        ("numba_ref", 256, 100, "Official, B = 256", "s", "--"),
     ]
     top = int(cs["threads"].max())
     for backend, batch, n, label, marker, style in series:
@@ -1093,7 +1161,7 @@ def fig_cpu_scaling(df, tag, env):
     base = weak[weak["threads"] == 1]["median_ms"]
     if not weak.empty and not base.empty:
         ax_w.plot(weak["threads"], base.iloc[0] / weak["median_ms"], color=backend_color("numba_opt"), marker="o",
-                  label="Numba-Opt, B = 32 × threads")  # fmt: skip
+                  label="B = 32 × threads")  # fmt: skip
     ax_w.axhline(1.0, color=MUTED, linestyle=":", linewidth=0.8, label="Ideal")
     ticks = sorted(int(t) for t in cs["threads"].unique())
     p_cores = (env or {}).get("cpu_p_cores")
@@ -1111,7 +1179,7 @@ def fig_cpu_scaling(df, tag, env):
     ax_w.set_ylim(0, 1.1)
     handles = ax_s.get_legend_handles_labels()[0] + p_line
     ax_s.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 1.02), fontsize=8, handlelength=1.8,
-                ncols=1, borderaxespad=0.0)  # fmt: skip
+                ncols=2, borderaxespad=0.0, columnspacing=1.0)  # fmt: skip
     ax_w.legend(loc="center right", fontsize=8, handlelength=1.8)
     return fig
 

@@ -28,7 +28,10 @@ def test_formatting():
     assert paper.fmt_x(float("nan")) == "n/a"
     assert paper.fmt_ms(0.24883) == "0.249"
     assert paper.fmt_ms(34.12) == "34.1"
-    assert paper.fmt_ms(2015.7) == "2\\,016"
+    assert paper.fmt_ms(2015.7) == "2016"
+    assert paper.fmt_ms(30_000.4) == "30\\,000"
+    assert paper.fmt_x(0.4) == "0.40" and paper.fmt_x(1.012) == "1.0" and paper.fmt_x(9.96) == "10"
+    assert paper.fmt_int(4096) == "4096"
     assert paper.fmt_sci(4.674e-14) == "$4.7\\times10^{-14}$"
     assert paper.fmt_sci(0.05877) == "$5.9\\times10^{-2}$"
     assert paper.fmt_sci(9.99e-3) == "$10^{-2}$"
@@ -69,13 +72,13 @@ def test_followup_numbers(data):
     df, envs, profile = data
     nums = paper.paper_numbers(df, envs["rtx4090"], profile, PROFILE_ENV, "rtx4090", latency=LATENCY)
     v = {k: val for k, (val, _) in nums.items()}
-    assert v["a.knap.graphx.fp32.median"] == "4" and v["a.knap.ptonly.fp32"] == "0"
+    assert v["a.knap.graphx.fp32.median"] == "4.0" and v["a.knap.ptonly.fp32"] == "0"
     assert v["a.knap.pt.fp32.inv"] == paper.fmt_x(1 / float(v["a.knap.pt.fp32.median"]))
-    assert v["heur.l3.median"] == "1" and v["heur.l3.same"] == "100"
-    assert v["heur.l4.max"] == "3" and v["heur.worst.suite"] == "B" and v["heur.worst.batch"] == "1"
+    assert v["heur.l3.median"] == "1.0" and v["heur.l3.same"] == "100"
+    assert v["heur.l4.max"] == "3.0" and v["heur.worst.suite"] == "B" and v["heur.worst.batch"] == "1"
     assert (v["heur.worst.fixed.blocks"], v["heur.worst.fixed.threads"]) == ("8", "1024")
     assert (v["heur.worst.tuned.blocks"], v["heur.worst.tuned.threads"]) == ("64", "256")
-    assert v["rule.gridmin"] == "8\\,192" and v["rule.cols"] == "4\\,096"
+    assert v["rule.gridmin"] == "8192" and v["rule.cols"] == "4096"
     assert v["cpu.counts.fp64"] == "1, 8, 12 and 20"
     assert v["cpu.large.b.threads"] == "1"
     assert v["lat.launchsync"] == "27" and v["lat.graph"] == "0.92" and v["lat.graphx"] == "6.8"

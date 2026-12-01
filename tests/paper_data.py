@@ -93,6 +93,10 @@ def suite_rows(suite: str, shapes) -> list[dict]:
                 rows.append(_row(suite, backend, "cuda", dtype, pd.NA, constraint, reg, op, batch, n, capacity, ms,
                                  status="oom_predicted" if oom else "ok", backend_config=_launch(backend, suite, batch),
                                  **errs))  # fmt: skip
+                if backend in ("cuda_v2", "cuda_v3"):  # the tuner's value and layer launches (same as the VJP here)
+                    for family in ("value", "layer"):
+                        rows.append(_row(suite, backend, "cuda", dtype, pd.NA, constraint, reg, family, batch, n, capacity,
+                                         ms / 3, backend_config=_launch(backend, suite, batch)))  # fmt: skip
     return rows
 
 
