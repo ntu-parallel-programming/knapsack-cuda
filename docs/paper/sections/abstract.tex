@@ -7,7 +7,7 @@ sweeps on the CPU. We present five successive CUDA implementations of the sweeps
 adds one optimization: rows in shared memory, reductions fused into the sweeps with recomputation instead of stored tables, one warp per
 instance with tuned launches for narrow rows, and several thread blocks per instance with cooperative
 grid synchronization for wide rows. On an RTX~4090 with tuned launches, every measured single-precision
-training step of the Knapsack layer with 256 to 4096 instances of at least 100 items runs
+Knapsack training step with 256 to 4096 instances of at least 100 items runs
 \pn{a.knap.l4.fp32.big.min}\x to \pn{a.knap.l4.fp32.big.max}\x faster than the fastest measured run of a
 tuned CPU implementation at several thread counts, and the median speedup for one or eight instances with
 capacities from $10^3$ to $10^6$ is \pn{b.knap.l4.fp32.median}\x. At the sizes of the original Knapsack
@@ -20,6 +20,6 @@ implementation of the same sweeps, even when PyTorch uses CUDA graphs. With the 
 \pn{heur.worst.ratio} times as long as with tuned launches on steps of at least a millisecond. Hardware counters show that fusion and
 recomputation cut the DRAM traffic of a single-precision step to \pn{prof.dram.l2.fp32.min} to
 \pn{prof.dram.l2.fp32.max} times that of the first implementation. The GPU is slower than the CPU for
-small batches of short instances, where fixed costs per step such as kernel launches dominate, and in
+most small batches of short instances, where fixed costs such as kernel launches dominate, and in
 \pn{a.topk.l4.fp32.slow}\% of the single-precision and \pn{a.topk.l4.fp64.slow}\% of the double-precision
 Top-k cases, whose rows have only $k+1$ columns.

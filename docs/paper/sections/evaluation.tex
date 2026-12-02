@@ -196,8 +196,8 @@ row costs a grid barrier regardless of its width, and beyond that it grows more 
 and Numba-Opt in FP64. With two
 stored tables instead of five, L4 leaves \pn{b.notrun.l4}\% of the Suite~B cases unmeasured, against \pn{b.notrun.l0}\% for L0 and \pn{b.notrun.pt}\% for PyTorch. Over the
 whole of Suite~B, L3 has a median speedup of \pn{b.knap.l3.fp32.median}\x over the CPU in FP32, against
-\pn{b.knap.l4.fp32.median}\x for L4. Multi-block execution gives most of this gain for one
-instance, and L3 already most of it for eight.
+\pn{b.knap.l4.fp32.median}\x for L4. Multi-block execution adds more of this gain for one
+instance than for eight.
 
 \subsection{Contribution of Each Level}
 \label{sec:ablation}
