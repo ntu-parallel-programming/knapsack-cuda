@@ -1,21 +1,21 @@
 Differentiable Knapsack and Top-k operators let a neural network select a subset of items under a
-budget while still passing gradients to the layers before it. A recent formulation smooths the dynamic
+budget while passing gradients to the layers before it. A recent formulation smooths the dynamic
 program (DP) of the Knapsack problem and computes the layer output and its vector-Jacobian product with
 further sweeps over the DP table. A training step sweeps an $(n+1)\times(C+1)$ table several
 times for each instance with $n$ items and capacity $C$, and the original implementation runs these
-sweeps on the CPU. We present five successive CUDA implementations of the sweeps. Each after the first
+sweeps on the CPU. We present five successive CUDA implementations. Each after the first
 adds one optimization: rows in shared memory, reductions fused into the sweeps with recomputation instead of stored tables, one warp per
 instance with tuned launches for narrow rows, and several thread blocks per instance with cooperative
 grid synchronization for wide rows. On an RTX~4090 with tuned launches, every measured single-precision
 Knapsack training step with 256 to 4096 instances of at least 100 items runs
-\pn{a.knap.l4.fp32.big.min}\x to \pn{a.knap.l4.fp32.big.max}\x faster than the fastest measured run of a
+\pn{a.knap.l4.fp32.big.min}\x to \pn{a.knap.l4.fp32.big.max}\x faster than the fastest run of a
 tuned CPU implementation at several thread counts, and the median speedup for one or eight instances with
 capacities from $10^3$ to $10^6$ is \pn{b.knap.l4.fp32.median}\x. At the sizes of the original Knapsack
 experiments, 32 instances of at most 100 items, in single precision the GPU only
 matches the CPU (median \pn{a.knap.l4.fp32.orig.median}\x). In double precision, which this consumer GPU executes slowly, the
 median Knapsack speedup is \pn{a.knap.l4.fp64.median}\x for 1 to 4096 instances and
 \pn{b.knap.l4.fp64.median}\x for one or eight instances, over the cases whose FP64 CPU run fits in memory. In single precision and for 1 to 4096 instances, the final
-implementation also has a median Knapsack speedup of \pn{a.knap.l4pt.fp32.median}\x over a PyTorch
+implementation has a median Knapsack speedup of \pn{a.knap.l4pt.fp32.median}\x over a PyTorch
 implementation of the same sweeps, even when PyTorch uses CUDA graphs. With the default fixed launch rule, the final implementation takes a median of \pn{heur.l4.median} and at most
 \pn{heur.worst.ratio} times as long as with tuned launches on steps of at least a millisecond. Hardware counters show that fusion and
 recomputation cut the DRAM traffic of a single-precision step to \pn{prof.dram.l2.fp32.min} to
