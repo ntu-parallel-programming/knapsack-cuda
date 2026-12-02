@@ -92,6 +92,8 @@ def test_followup_numbers(data):
     # B >= 256 and n >= 100: batches 256 and 4096 with 100 or 1000 items, three regularizers each.
     assert v["a.knap.l4.fp32.big.cases"] == "12"
     assert "a.knap.l4.fp32.orig.median" not in v  # the synthetic grid has no B = 32
+    # Every synthetic shape has a measured step (only L0 runs out of memory at its largest shape).
+    assert v["cases.shapes.measured"] == v["cases.shapes"]
 
 
 def _numbers(df, envs, profile):

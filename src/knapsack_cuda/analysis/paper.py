@@ -391,6 +391,10 @@ def paper_numbers(
     nums.put("cases.measured", fmt_int((tagged["status"] == "ok").sum()), "rows of all suites with status ok")
     shapes = tagged[tagged["suite"].isin(["a", "b"])].drop_duplicates(["suite", "constraint", "batch", "n", "capacity"])
     nums.put("cases.shapes", fmt_int(len(shapes)), "distinct (suite, constraint, B, n, C) of suites a and b")
+    stepped = _base_suites(ok_rows(tagged))
+    stepped = stepped[stepped["suite"].isin(["a", "b"]) & (stepped["op"] == "step")]
+    measured = stepped.drop_duplicates(["suite", "constraint", "batch", "n", "capacity"])
+    nums.put("cases.shapes.measured", fmt_int(len(measured)), "those shapes with at least one measured training step")
     followup = tagged["suite"].astype("string").str.startswith(FOLLOWUP_PREFIX)
     nums.put("cases.followup", fmt_int(followup.sum()), "rows of the follow-up suite")
 
@@ -775,9 +779,13 @@ def paper_numbers(
                     nums.put(f"prof.{sid}.l3.fp64pipe", fmt_pct(row["fp64_pipe_pct"]), f"{sid.upper()} cuda_v2 FP64: FP64 pipe busy, % of active cycles")
                     nums.put(f"prof.{sid}.l3.sm", fmt_pct(row["sm_pct"]) if row["sm_pct"] >= 1 else fmt_x(row["sm_pct"]),
                              f"{sid.upper()} cuda_v2 FP64: SM throughput % of peak")  # fmt: skip
-            pipes = [nums[f"prof.{sid}.l3.fp64pipe"][0] for sid in ("s6", "s7") if f"prof.{sid}.l3.fp64pipe" in nums]
+            pipes = []
+            for shape in ABLATION_SHAPES[-2:]:
+                row = _one(summary, backend="cuda_v2", dtype="float64", constraint=shape[0], batch=shape[1], n=shape[2], capacity=shape[3])
+                if row is not None:
+                    pipes.append(float(row["fp64_pipe_pct"]))
             if pipes:
-                nums.put("prof.s67.l3.fp64pipe.min", min(pipes, key=float), "S6 and S7 cuda_v2 FP64: smaller FP64 pipe busy %")
+                nums.put("prof.s67.l3.fp64pipe.min", fmt_pct(min(pipes)), "S6 and S7 cuda_v2 FP64: smaller FP64 pipe busy %")
         v3 = summary[summary["backend"] == "cuda_v3"]
         if not v3.empty:
             nums.put("lat.stepkernels", str(int(v3["kernels"].min())), "kernels of one cuda_v3 step without grid launches (profile)")
