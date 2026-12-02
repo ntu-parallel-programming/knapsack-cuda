@@ -26,10 +26,9 @@ exactly $k$ items are chosen.
 
 Four algorithms of~\cite{vivierardisson2026knapsack} sweep over the rows of the table. Algorithm~1
 (\emph{value}) is a forward sweep over $i=1,\dots,n$ that evaluates~\eqref{eq:recursion} and stores $Q$
-for the later sweeps. Algorithm~2 (\emph{layer}) is a backward sweep over $i=n,\dots,1$ that propagates
-the marginal probability $E[i,c]$ that a subset drawn from the distribution defined by $Q$ passes
-through state $(i,c)$ and
-accumulates $y_i=\sum_c E[i,c]\,Q[i,c]$. Algorithm~3 (\emph{sampling}) draws subsets exactly from the
+for the later sweeps. Algorithm~2 (\emph{layer}) is a backward sweep over $i=n,\dots,1$ that accumulates
+$y_i=\sum_c E[i,c]\,Q[i,c]$ while propagating the marginal probability $E[i,c]$ that a subset drawn from
+the distribution defined by $Q$ passes through state $(i,c)$. Algorithm~3 (\emph{sampling}) draws subsets exactly from the
 distribution defined by $Q$, one item at a time from $i=n$ down to 1. Algorithm~4 (\emph{VJP}) computes
 $z^\top\nabla_\theta y$ for a cotangent $z$, the gradient of $\langle y,z\rangle$ with respect
 to $\theta$. Since $y=\nabla_\theta V[n,C]$, the inner product $\langle y,z\rangle$ is the directional
@@ -83,8 +82,8 @@ Equation~\eqref{eq:recursion} defines a wavefront along the rows~\cite{muraoka19
 $(i,c)$ depends only on row $i-1$ (Figure~\ref{fig:dependency}). Every sweep is therefore a sequence of
 $n$ dependent row updates, each parallel over the $C+1$ columns of a row and over the $B$ independent
 instances. The backward sweeps read row $i+1$ at columns $c$ and $c+w_{i+1}$ and have the same
-structure in reverse. The total work of a step is $O(BnC)$, with $O(n)$ row updates in sequence. The per-row parallelism $B(C+1)$ ranges over
-the measured configurations by almost seven orders of magnitude, from a single Top-k instance with two columns
+structure in reverse. The total work of a step is $O(BnC)$, with $O(n)$ row updates in sequence. The per-row parallelism $B(C+1)$ spans
+almost seven orders of magnitude over the measured shapes, from a single Top-k instance with two columns
 ($C=k=1$) to eight instances with a capacity of one million. The sweeps also read and write whole
 tables, so in FP32, memory traffic is a large part of their cost for large batches unless the tables are
 avoided. On a GPU with little FP64 throughput, FP64 steps are limited

@@ -6,12 +6,13 @@ GPU, with five successive implementations that isolate each decision. Fusing the
 sweeps and recomputing the marginals cut the DRAM traffic and the memory of a training step. Warp groups let several instances with narrow rows share a block, and tuned launches raise the
 achieved DRAM bandwidth. Splitting one instance over several thread blocks
 with grid synchronization makes a single wide instance \pn{abl.s7.l4l3.fp32}\x faster than one block per
-instance in FP32. On an RTX~4090 with tuned launches, an FP32 training step of the Knapsack layer with
+instance in FP32. On an RTX~4090 with tuned launches, every measured FP32 training step of the Knapsack layer with
 256 to 4096 instances of at least 100 items is \pn{a.knap.l4.fp32.big.min}\x to
 \pn{a.knap.l4.fp32.big.max}\x faster than the fastest measured CPU run, and the median speedup is
-\pn{b.knap.l4.fp32.median}\x for one or eight instances with large capacities. L4 also has a median speedup of
-\pn{a.knap.l4pt.fp32.median}\x over PyTorch in the training regime, even as a CUDA graph. For small batches of short instances, including the sizes of the original Knapsack
-experiments, and for Top-k with few instances or few items, the CPU is as fast or faster.
+\pn{b.knap.l4.fp32.median}\x for one or eight instances with large capacities. L4 also has a median FP32 Knapsack speedup of
+\pn{a.knap.l4pt.fp32.median}\x over PyTorch in the training regime, even when PyTorch uses CUDA graphs. For
+small batches of short instances and for Top-k with few instances or few items, the CPU is at least as
+fast.
 
 \paragraph{Limitations.} We measure the operators, not end-to-end training. All results come from one consumer GPU with little FP64 throughput
 and one hybrid desktop CPU under WSL2, with unlocked GPU clocks and one random problem per shape, and may

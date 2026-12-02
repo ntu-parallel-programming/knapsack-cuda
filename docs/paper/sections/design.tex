@@ -58,9 +58,9 @@ trade-off that the authors of the operator suggest for large capacities~\cite{vi
 \subsection{L3: Warp Groups and Autotuning}
 
 For Top-k and for small capacities a row has few columns, yet L0 to L2 still give each instance a block
-of its own that meets at a block barrier after every row. L3 introduces warp groups: one warp of 32 threads handles one
+of its own whose threads meet at a barrier after every row. L3 introduces warp groups: one warp of 32 threads handles one
 instance and synchronizes with a warp barrier, and up to four instances share a block of 128 threads.
-The best configuration depends on the batch size, the row width and the kernel family (value, layer or
+The best launch depends on the batch size, the row width and the kernel family (value, layer or
 VJP), so L3 tunes it. Before a combination of batch size, row width, problem and regularizer is first
 used, each candidate (warp groups, or blocks from 64 threads up to the next power of two of the row
 width) runs on a probe with the same batch and width but only enough rows to exceed the L2 cache a few
@@ -77,8 +77,8 @@ Each sweep becomes one cooperative launch~\cite{nvidia2024cuda} for the whole ba
 meet at a grid barrier after every row, because column $c-w_i$ of the previous row may belong to another
 block (Figure~\ref{fig:dependency}). The rows then live in global memory, and consecutive rows are
 mostly served by the L2 cache (Section~\ref{sec:counters}). A grid barrier requires all blocks of the
-launch to be resident at once, so before every launch L4 compares the number of blocks with a capacity
-computed from the occupancy of the kernels and refuses a larger launch instead of risking a deadlock.
+launch to be resident at once, so before every launch L4 checks the number of blocks against
+the occupancy limit of the kernels and refuses a larger launch instead of risking a deadlock.
 The row sums of the layer and the VJP now span several blocks.
 Each block writes a partial sum, and a small kernel adds the partials in a fixed order without atomics,
 so the results of a given launch configuration are bitwise reproducible. To choose a launch, L4 starts

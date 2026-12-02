@@ -38,7 +38,7 @@ VJP instead of storing them, and choose per shape between warp, block and multi-
     synchronization and deterministic reductions. L1 and L2 reduce the tables stored for the VJP
     from five to two. A CPU emulator turns missing barriers into deterministic errors
     (Section~\ref{sec:design}).
-  \item We evaluate them on an RTX~4090 over \pn{cases.shapes} problem shapes, three regularizers and
+  \item We evaluate them on an RTX~4090 over \pn{cases.shapes.measured} problem shapes, three regularizers and
     two precisions against the official CPU code, a tuned CPU implementation at
     several thread counts and a PyTorch implementation, run eagerly and as a CUDA graph. We break down
     the gains with an ablation and Nsight Compute counters, compare tuned launches with the fixed launch
@@ -49,11 +49,11 @@ VJP instead of storing them, and choose per shape between warp, block and multi-
 In the training regime of our benchmark, the final implementation (L4) with tuned launches has a median speedup of
 \pn{a.knap.l4.fp32.median}\x for a single-precision (FP32) training step of the Knapsack layer, over the
 fastest measured CPU run that is at least as precise. The speedup depends strongly on the number and size of the instances. With 256 to 4096 instances of
-at least 100 items, every case is \pn{a.knap.l4.fp32.big.min}\x to \pn{a.knap.l4.fp32.big.max}\x faster.
+at least 100 items, every measured FP32 case is \pn{a.knap.l4.fp32.big.min}\x to \pn{a.knap.l4.fp32.big.max}\x faster.
 At the sizes of the Knapsack experiments of the original paper, $B=32$ and $n\le 100$, L4 only matches the
-CPU, with a median of \pn{a.knap.l4.fp32.orig.median}\x. For one or eight instances with capacities up to
-one million the median is \pn{b.knap.l4.fp32.median}\x, mostly due to multi-block execution, and
+CPU in FP32, with a median of \pn{a.knap.l4.fp32.orig.median}\x. For one or eight instances with capacities up to
+one million the median is \pn{b.knap.l4.fp32.median}\x, and
 \pn{b.knap.l4h.fp32.median}\x with the fixed launch rule. The GPU is slower than the CPU for small batches
 of short instances, where fixed costs per step such as kernel launches dominate, and for Top-k with few
-instances or few items. Over all Top-k cases, L4 is slower in \pn{a.topk.l4.fp32.slow}\% in FP32 and
+instances or few items. L4 is slower in \pn{a.topk.l4.fp32.slow}\% of all Top-k cases in FP32 and
 \pn{a.topk.l4.fp64.slow}\% in double precision (FP64).
