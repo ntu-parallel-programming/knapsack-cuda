@@ -37,6 +37,7 @@ def test_formatting():
     assert paper.fmt_sci(9.99e-3) == "$10^{-2}$"
     assert paper.fmt_sci(0.0) == "0"
     assert paper.fmt_int(14940) == "14\\,940"
+    assert paper.fmt_x(12_345.6) == "12\\,346" and paper.fmt_x(-123.4) == "-123" and paper.fmt_x(-0.4) == "-0.40"
 
 
 def test_cpu_best_takes_the_faster_thread_count_per_precision(data):
@@ -86,6 +87,28 @@ def test_followup_numbers(data):
     assert v["cases.followup"] == paper.fmt_int(df["suite"].str.startswith("followup").sum())
     # Without latency.json the latency numbers are simply missing.
     assert "lat.sync" not in paper.paper_numbers(df, envs["rtx4090"], profile, PROFILE_ENV, "rtx4090")
+    # The host synchronization charged per step is the launch with a synchronization minus one kernel.
+    assert v["lat.syncus"] == paper.fmt_ms(LATENCY["launch_sync_us"] - LATENCY["kernel_us"])
+    # B >= 256 and n >= 100: batches 256 and 4096 with 100 or 1000 items, three regularizers each.
+    assert v["a.knap.l4.fp32.big.cases"] == "12"
+    assert "a.knap.l4.fp32.orig.median" not in v  # the synthetic grid has no B = 32
+
+
+def _numbers(df, envs, profile):
+    return {k: val for k, (val, _) in paper.paper_numbers(df, envs["rtx4090"], profile, PROFILE_ENV, "rtx4090").items()}
+
+
+def test_fixed_rule_same_launch_compares_the_launches_of_all_families(data):
+    df, envs, profile = data
+    tuned = (df["backend"] == "cuda_v2") & df["op"].isin(["value", "layer"])
+    # One launch can carry another rows= detail in another family (the fused VJP keeps four rows).
+    detail = df.copy()
+    detail.loc[tuned, "backend_config"] = detail.loc[tuned, "backend_config"].str.replace("rows=shared", "rows=global")
+    assert _numbers(detail, envs, profile)["heur.l3.same"] == "100"
+    # A tuned value launch other than the fixed one: the step does not run the same launches.
+    other = df.copy()
+    other.loc[tuned & (df["op"] == "value"), "backend_config"] = "warp32 groups=4"
+    assert _numbers(other, envs, profile)["heur.l3.same"] == "0"
 
 
 def test_gpu_speedups_compare_the_same_precision(data):
@@ -206,22 +229,24 @@ def _one_item(theta, weight, capacity, prev=None, live=None):
 
 
 @pytest.mark.parametrize(
-    ("theta", "weight", "prev", "live", "edge", "zero"),
+    ("theta", "weight", "prev", "live", "edge", "upper", "zero"),
     [
-        (5.0, 1, None, [1], True, False),  # delta = -5: on the boundary
-        (-5.0, 1, None, [1], True, False),  # delta = +5: on the other side of the boundary
-        (5.0 - 1e-14, 1, None, [1], True, False),  # off by rounding only: still on the boundary
-        (5.0 - 1e-6, 1, None, [1], False, False),  # really off the boundary
-        (0.0, 1, None, [1], False, True),  # equal options
-        (5.0, 1, None, [], False, False),  # no probability mass: does not enter the VJP
-        (5.0, 2, None, [0, 1], False, False),  # columns below the weight cannot take the item
-        (0.0, 1, [-np.inf, 0.0, 0.0], [1], False, False),  # taking leads to an infeasible state
+        (5.0, 1, None, [1], True, False, False),  # delta = -5: on the boundary, where q goes to 1
+        (-5.0, 1, None, [1], True, True, False),  # delta = +5: on the side where q goes to 0
+        (5.0 - 1e-14, 1, None, [1], True, False, False),  # off by rounding only: still on the boundary
+        (-5.0 + 1e-14, 1, None, [1], True, True, False),
+        (5.0 - 1e-6, 1, None, [1], False, False, False),  # really off the boundary
+        (0.0, 1, None, [1], False, False, True),  # equal options
+        (1e-10, 1, None, [1], False, False, False),  # a real near tie, not rounding
+        (5.0, 1, None, [], False, False, False),  # no probability mass: does not enter the VJP
+        (5.0, 2, None, [0, 1], False, False, False),  # columns below the weight cannot take the item
+        (0.0, 1, [-np.inf, 0.0, 0.0], [1], False, False, False),  # taking leads to an infeasible state
     ],
 )  # fmt: skip
-def test_coincidences(theta, weight, prev, live, edge, zero):
+def test_coincidences(theta, weight, prev, live, edge, upper, zero):
     V, E, th, w = _one_item(theta, weight, 2, prev=prev, live=live)
-    at_edge, at_zero = paper._coincidences(V, E, th, w, 2, 5.0)
-    assert (bool(at_edge[0]), bool(at_zero[0])) == (edge, zero)
+    at_edge, at_upper, at_zero = paper._coincidences(V, E, th, w, 2, 5.0)
+    assert (bool(at_edge[0]), bool(at_upper[0]), bool(at_zero[0])) == (edge, upper, zero)
 
 
 def test_cpu_best_uses_fp64_when_it_beats_fp32(data):

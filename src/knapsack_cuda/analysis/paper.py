@@ -59,6 +59,9 @@ FOLLOWUP_PREFIX = "followup_"
 HEUR_MIN_MS = 1.0
 # L4 against L3 with identical launches: very short steps (host work shows) and longer ones (it does not).
 TINY_MS, LONGER_MS = 0.1, 0.2
+# Suite A regions quoted by the paper: large problems, and the sizes of the original Knapsack experiments.
+BIG_BATCH, BIG_N = 256, 100
+ORIG_BATCH, ORIG_MAX_N = 32, 100
 PYTORCH = ("torch_naive", "torch_graph")
 
 
@@ -67,13 +70,14 @@ def fmt_x(value: float) -> str:
     """Speedups and ratios: two significant digits below 10 (trailing zeros kept, 0.40), whole numbers above."""
     if value is None or not np.isfinite(value):
         return "n/a"
-    if value >= 9.95:
-        return f"{value:.0f}"
+    if abs(value) >= 9.95:
+        return fmt_int(round(value))
     return f"{value:#.2g}".rstrip(".")
 
 
 def fmt_ms(value: float) -> str:
-    """Times: three significant digits, thin-space thousands separator from five digits on."""
+    """Times: three significant digits below 1000 ms, whole milliseconds above (thin-space separator from
+    five digits on)."""
     if value is None or not np.isfinite(value):
         return "n/a"
     if value >= 1000:
@@ -180,6 +184,12 @@ def pair_speedups(df: pd.DataFrame, tag: str, backend: str, over: str | Iterable
     return merged
 
 
+def _launch(labels: pd.Series) -> pd.Series:
+    """The launch of a ``backend_config`` label (``block256``, ``warp32``, ``grid98x1024``) without the
+    ``rows=`` and ``groups=`` details that also depend on the kernel family."""
+    return labels.astype("string").str.split().str[0]
+
+
 def _one(df: pd.DataFrame, **eq) -> pd.Series | None:
     sub = df
     for column, value in eq.items():
@@ -190,15 +200,19 @@ def _one(df: pd.DataFrame, **eq) -> pd.Series | None:
 # |delta| at which the pick probability of a sparse regularizer reaches 0 or 1, in units of gamma
 # (dp_cells.h: Gini q = clip((gamma - delta) / (2 gamma), 0, 1), 1.5-Tsallis saturates at |delta| = 2 gamma).
 SATURATION = {"gini": 1.0, "tsallis": 2.0}
-BOUNDARY_TOL = 1e-9
+BOUNDARY_TOL = 1e-12
 
 
-def _coincidences(V, E, theta, weights, capacity: int, edge: float | None) -> tuple[np.ndarray, np.ndarray]:
+def _coincidences(
+    V, E, theta, weights, capacity: int, edge: float | None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Per instance: does a cell with nonzero marginal probability ``E`` have ``delta`` at the saturation
-    boundary ``|delta| = edge`` (first array), or at ``delta = 0`` (second array), up to ``BOUNDARY_TOL``?
+    boundary ``|delta| = edge`` (first array), at ``delta = +edge``, where the pick probability goes to 0
+    (second array), or at ``delta = 0`` (third array), up to ``BOUNDARY_TOL``?
 
-    The tolerance only absorbs rounding: in the benchmark, live cells lie either within about 1e-14 of these
-    values or more than 1e-8 away from them.
+    The tolerance absorbs rounding: in the benchmark, live cells lie within about 3e-14 of the boundary or
+    more than 4e-8 away from it. Near ``delta = 0`` a few live cells lie between 1e-13 and 1e-8, real near
+    ties that the tolerance does not count.
 
     ``delta = V[i-1, c] - (theta_i + V[i-1, c - w_i])`` is the difference between skipping and picking item
     ``i`` in cell ``(i, c)``. Only cells with ``E > 0`` enter the VJP.
@@ -206,6 +220,7 @@ def _coincidences(V, E, theta, weights, capacity: int, edge: float | None) -> tu
     batch, n = theta.shape
     cols = np.arange(capacity + 1)
     at_edge = np.zeros(batch, dtype=bool)
+    at_upper = np.zeros(batch, dtype=bool)
     at_zero = np.zeros(batch, dtype=bool)
     for i in range(1, n + 1):
         src = cols[None, :] - weights[:, i - 1][:, None]
@@ -217,7 +232,8 @@ def _coincidences(V, E, theta, weights, capacity: int, edge: float | None) -> tu
             at_zero |= (live & (np.abs(delta) < BOUNDARY_TOL)).any(axis=1)
             if edge is not None:
                 at_edge |= (live & (np.abs(np.abs(delta) - edge) < BOUNDARY_TOL)).any(axis=1)
-    return at_edge, at_zero
+                at_upper |= (live & (np.abs(delta - edge) < BOUNDARY_TOL)).any(axis=1)
+    return at_edge, at_upper, at_zero
 
 
 def tie_sensitivity(
@@ -237,8 +253,8 @@ def tie_sensitivity(
 
     Returns the largest VJP change, the share of instances whose VJP changes by more than ``1e-6``, the
     largest change of the layer output ``y`` and, for the sparse regularizers, the share of instances with
-    a live cell at the saturation boundary or at ``delta = 0``, and the share of the changed instances that
-    have a boundary cell.
+    a live cell at the saturation boundary, at its ``q -> 0`` side ``delta = +SATURATION * gamma`` or at
+    ``delta = 0``, and the share of the changed instances that have a boundary cell.
     """
     from knapsack_cuda.backends import get_backend
     from knapsack_cuda.problems import Problem, case_seed, make_problem
@@ -263,23 +279,24 @@ def tie_sensitivity(
         "max_y_change": float(np.abs(y0 - y1).max()),
     }
     if regularizer in SATURATION:
-        at_edge, at_zero = _coincidences(
+        at_edge, at_upper, at_zero = _coincidences(
             backend.to_numpy(state.V), backend.to_numpy(state.E), np.asarray(problem.theta, dtype=float),
             np.asarray(problem.weights), capacity, SATURATION[regularizer] * gamma,
         )  # fmt: skip
         result.update(
             share_at_edge=float(at_edge.mean()),
+            share_at_upper=float(at_upper.mean()),
             share_at_zero=float(at_zero.mean()),
             changed_at_edge=float(at_edge[changed].mean()) if changed.any() else math.nan,
         )
     return result
 
 
-def tie_checks(**kwargs) -> dict:
-    """The perturbation checks quoted by the paper: every regularizer at ``TIE_GAMMA``, and Gini with
-    ``gamma`` moved off the integers (key ``ginishift``)."""
-    checks = {reg: tie_sensitivity(reg, **kwargs) for reg in ("shannon", "gini", "tsallis")}
-    checks["ginishift"] = tie_sensitivity("gini", gamma=TIE_GAMMA + TIE_GAMMA_SHIFT, **kwargs)
+def tie_checks(*, gamma: float = TIE_GAMMA, **kwargs) -> dict:
+    """The perturbation checks quoted by the paper: every regularizer at ``gamma``, and Gini with ``gamma``
+    moved off the integers (key ``ginishift``)."""
+    checks = {reg: tie_sensitivity(reg, gamma=gamma, **kwargs) for reg in ("shannon", "gini", "tsallis")}
+    checks["ginishift"] = tie_sensitivity("gini", gamma=gamma + TIE_GAMMA_SHIFT, **kwargs)
     return checks
 
 
@@ -361,11 +378,13 @@ def paper_numbers(
     nums.put("method.maxcall", f"{args.get('max_call_seconds', 60):g}", "env.json cli_args.max_call_seconds")
     nums.put("method.mintotal", f"{args.get('min_total_seconds', 0.5):g}", "env.json cli_args.min_total_seconds")
     nums.put("method.memfrac", f"{100 * args.get('mem_fraction', 0.8):.0f}", "env.json cli_args.mem_fraction (%)")
-    errors = tagged["error"] if "error" in tagged.columns else pd.Series([], dtype="string")
-    budgets = errors.astype("string").str.extract(r"budget ([0-9.]+) GiB")[0].dropna().astype(float)
-    if len(budgets):
-        nums.put("method.budget.min", f"{budgets.min():.0f}", "smallest memory budget (GiB) in the reasons of unmeasured rows")
-        nums.put("method.budget.max", f"{budgets.max():.0f}", "largest memory budget (GiB) in those reasons")
+    errors = tagged["error"] if "error" in tagged.columns else pd.Series(pd.NA, dtype="string", index=tagged.index)
+    budgets = errors.astype("string").str.extract(r"budget ([0-9.]+) GiB")[0].astype(float)
+    for device, name in (("cuda", "gpu"), ("cpu", "cpu")):
+        on = budgets[(tagged["device"] == device) & budgets.notna()] if "device" in tagged.columns else budgets.iloc[:0]
+        if len(on):
+            nums.put(f"method.budget.{name}.min", f"{on.min():.0f}", f"smallest memory budget (GiB) in the reasons of unmeasured {device} rows")
+            nums.put(f"method.budget.{name}.max", f"{on.max():.0f}", f"largest memory budget (GiB) of unmeasured {device} rows")
     for suite in ("a", "b", "ablation", "cpu_scaling"):
         nums.put(f"cases.{suite.replace('_', '')}", fmt_int((tagged["suite"] == suite).sum()), f"rows of suite {suite}")
     nums.put("cases.total", fmt_int(len(tagged)), "rows of all suites")
@@ -461,14 +480,17 @@ def paper_numbers(
         nums.put(f"heur.{level}.median", fmt_x(r.median()), f"{tuned}: median of fixed/tuned step time on those cases")
         nums.put(f"heur.{level}.p90", fmt_x(r.quantile(0.9)), f"{tuned}: 90th percentile of fixed/tuned")
         nums.put(f"heur.{level}.max", fmt_x(r.max()), f"{tuned}: largest fixed/tuned")
-        same = ((pair["backend_config"] == pair["over_config"]) & (pair["backend_config"] == pair["value"])
-                & (pair["backend_config"] == pair["layer"]))  # fmt: skip
+        # The rows=shared|global suffix of a label depends on the family (the fused VJP keeps four rows, value
+        # and layer two), so value and layer are compared by their launch token alone.
+        fixed = _launch(pair["backend_config"])
+        same = ((pair["backend_config"] == pair["over_config"]) & (fixed == _launch(pair["value"]))
+                & (fixed == _launch(pair["layer"]))).fillna(False).astype(bool)  # fmt: skip
         nums.put(f"heur.{level}.within", fmt_pct(((r > 1 / 1.1) & (r < 1.1)).mean() * 100), f"{tuned}: % of those cases within 10%")
         nums.put(f"heur.{level}.slower", fmt_pct((r >= 1.1).mean() * 100), f"{tuned}: % of those cases at least 10% slower")
         nums.put(f"heur.{level}.same", fmt_pct(same[long].mean() * 100),
-                 f"{tuned}: % of those cases where the fixed rule picks the tuned launch")  # fmt: skip
+                 f"{tuned}: % of those cases where the fixed rule picks the tuned launches of all three families")  # fmt: skip
         nums.put(f"heur.{level}.diffslower", fmt_pct((ratio[long & ~same] >= 1.1).mean() * 100),
-                 f"{tuned}: % of the long cases with a different launch where the fixed rule is at least 10% slower")  # fmt: skip
+                 f"{tuned}: % of the long cases with other launches where the fixed rule is at least 10% slower")  # fmt: skip
         agree = ratio[long & same]
         if len(agree):
             agreement.append(max(1 - agree.quantile(0.1), agree.quantile(0.9) - 1) * 100)
@@ -521,6 +543,7 @@ def paper_numbers(
                  "L3 and L4, long cases with the same launch: largest distance from 1 of the 10th or 90th percentile of fixed/tuned, % (at least 1)")  # fmt: skip
 
     # CPU baseline: which thread count is fastest (cases where all of 1, 8, 12 and all threads were measured).
+    runner_up = {}
     cpu = _cases(df, tag)
     cpu = cpu[(cpu["backend"] == "numba_opt") & (cpu["op"] == "step") & cpu["suite"].isin(["a", "b"])]
     for dtype in ("float32", "float64"):
@@ -541,6 +564,8 @@ def paper_numbers(
         nums.put(f"cpu.win.{p}.mid", fmt_pct(winners.isin(middle).mean() * 100),
                  f"Numba-Opt {dtype}: % of cases where an intermediate thread count is fastest")  # fmt: skip
         gain = wide[top] / wide.min(axis=1)
+        ordered = np.sort(wide.to_numpy(), axis=1)
+        runner_up[p] = ordered[:, 1] / ordered[:, 0] if ordered.shape[1] > 1 else np.array([])
         nums.put(f"cpu.topgap.{p}.median", fmt_x(gain.median()), f"Numba-Opt {dtype}: median all-thread time over best time")
         nums.put(f"cpu.topgap.{p}.max", fmt_x(gain.max()), f"Numba-Opt {dtype}: largest all-thread time over best time")
     both = cpu.pivot_table(index=[*CASE, "threads"], columns="dtype", values="median_ms").dropna()
@@ -558,6 +583,11 @@ def paper_numbers(
         nums.put("cpu.repeat.max", fmt_pct((np.maximum(r, 1 / r).max() - 1) * 100),
                  "largest % difference between two measurements of the same Numba-Opt configuration")  # fmt: skip
         nums.put("cpu.repeat.pairs", str(len(pairs)), "number of such repeated configurations")
+        rmax = np.maximum(r, 1 / r).max()
+        for p, ratios in runner_up.items():
+            if len(ratios):
+                nums.put(f"cpu.win.{p}.close", fmt_pct((ratios <= rmax).mean() * 100),
+                         f"Numba-Opt {p}: % of cases whose second-fastest thread count is within cpu.repeat.max of the fastest")  # fmt: skip
     f32 = cpu_best(df, tag)
     f32 = f32[(f32["dtype"] == "float32") & f32["suite"].isin(["a", "b"]) & (f32["op"] == "step")]
     nums.put("cpu.fp32from64", fmt_pct((f32["cpu_dtype"] == "float64").mean() * 100),
@@ -604,10 +634,27 @@ def paper_numbers(
         nums.put("a.knap.l4.fp32.shortshare", fmt_pct(under.mean() * 100), "suite a knapsack cuda_v3 FP32: % of steps under 1 ms")
         nums.put("a.knap.l4.fp32.shortmedian", fmt_x(knap32.loc[under, "speedup"].median()), "same: median speedup of the steps under 1 ms")
         nums.put("a.knap.l4.fp32.longmedian", fmt_x(knap32.loc[~under, "speedup"].median()), "same: median speedup of the steps of at least 1 ms")
-    big = [st["median"] for (k, b, d), st in batch_stats.items() if k == "a.knap" and d == "float32" and b >= 256]
-    if big:
-        nums.put("a.knap.l4.fp32.bigmin", fmt_x(min(big)), "suite a knapsack cuda_v3 FP32: smallest per-batch median speedup for B >= 256")
-        nums.put("a.knap.l4.fp32.bigmax", fmt_x(max(big)), "suite a knapsack cuda_v3 FP32: largest per-batch median speedup for B >= 256")
+    knap = allsp[(allsp["suite"] == "a") & (allsp["constraint"] == "knapsack")]
+    big = knap[(knap["dtype"] == "float32") & (knap["batch"] >= BIG_BATCH) & (knap["n"] >= BIG_N)]["speedup"]
+    if len(big):
+        why = f"suite a knapsack cuda_v3 FP32, B >= {BIG_BATCH} and n >= {BIG_N}"
+        nums.put("a.knap.l4.fp32.big.min", fmt_x(big.min()), f"{why}: smallest speedup")
+        nums.put("a.knap.l4.fp32.big.max", fmt_x(big.max()), f"{why}: largest speedup")
+        nums.put("a.knap.l4.fp32.big.median", fmt_x(big.median()), f"{why}: median speedup")
+        nums.put("a.knap.l4.fp32.big.cases", fmt_int(len(big)), f"{why}: cases")
+    for dtype in ("float32", "float64"):
+        orig = knap[(knap["dtype"] == dtype) & (knap["batch"] == ORIG_BATCH) & (knap["n"] <= ORIG_MAX_N)]["speedup"]
+        if len(orig):
+            why = f"suite a knapsack cuda_v3 {dtype}, B = {ORIG_BATCH} and n <= {ORIG_MAX_N} (the original experiments)"
+            p = PRECISION[dtype].lower()
+            nums.put(f"a.knap.l4.{p}.orig.median", fmt_x(orig.median()), f"{why}: median speedup")
+            nums.put(f"a.knap.l4.{p}.orig.slow", fmt_pct((orig < 1).mean() * 100), f"{why}: % slower than the CPU")
+    l3l4 = gpu_speedups(df, tag, ["cuda_v2", "cuda_v3"])
+    l3l4 = l3l4[(l3l4["suite"] == "a") & (l3l4["constraint"] == "knapsack") & (l3l4["dtype"] == "float32")]
+    paired = l3l4.pivot_table(index=CASE, columns="backend", values="median_ms").dropna()
+    if {"cuda_v2", "cuda_v3"} <= set(paired.columns):
+        nums.put("a.knap.l4l3.fp32.median", fmt_x((paired["cuda_v3"] / paired["cuda_v2"]).median()),
+                 f"suite a knapsack FP32: median over {len(paired)} cases of the cuda_v3 / cuda_v2 step time")  # fmt: skip
 
     # Suite B: large capacity.
     cmax = int(tagged.loc[tagged["suite"] == "b", "capacity"].max()) if (tagged["suite"] == "b").any() else 0
@@ -659,6 +706,8 @@ def paper_numbers(
     if {"cuda_v2", "cuda_v3"} <= set(s1.index) and s1.loc["cuda_v2", "backend_config"] == s1.loc["cuda_v3", "backend_config"]:
         diff = abs(s1.loc["cuda_v3", "median_ms"] / s1.loc["cuda_v2", "median_ms"] - 1) * 100
         nums.put("abl.s1.samelaunch", fmt_pct(diff), "S1 FP32: % difference of the L3 and L4 medians, which run the same launch")
+        spread = ((s1["p90_ms"] - s1["p10_ms"]) / s1["median_ms"]).loc[["cuda_v2", "cuda_v3"]].min() * 100
+        nums.put("abl.s1.spread", fmt_pct(spread), "S1 FP32: smaller (p90 - p10) / median of the L3 and L4 calls, %")
     s2 = ok[(ok["suite"] == "ablation") & (ok["op"] == "step") & (ok["dtype"] == "float32") & (ok["batch"] == 1024)].set_index("backend")
     for backend in ("cuda_v2_fused", "cuda_v2"):
         if backend in s2.index:
@@ -823,6 +872,9 @@ def paper_numbers(
             if "share_at_edge" in result:
                 nums.put(f"tie.{reg}.edgeshare", fmt_pct(100 * result["share_at_edge"]),
                          f"{reg}: % of instances with a live cell (E > 0) at the saturation boundary, up to rounding")  # fmt: skip
+                if "share_at_upper" in result:
+                    nums.put(f"tie.{reg}.uppershare", fmt_pct(100 * result["share_at_upper"]),
+                             f"{reg}: % of instances with a live cell at delta = +boundary (q -> 0 side)")  # fmt: skip
                 nums.put(f"tie.{reg}.zeroshare", fmt_pct(100 * result["share_at_zero"]),
                          f"{reg}: % of instances with a live cell at delta = 0, up to rounding")  # fmt: skip
                 if np.isfinite(result["changed_at_edge"]):
@@ -1143,7 +1195,7 @@ def fig_cpu_scaling(df, tag, env):
     cs = ok[(ok["suite"] == "cpu_scaling") & (ok["op"] == "step")]
     if cs.empty:
         return None
-    fig, (ax_s, ax_w) = plt.subplots(2, 1, figsize=(COLUMN, 3.6), layout="constrained", height_ratios=(1.35, 1.0))
+    fig, (ax_s, ax_w) = plt.subplots(2, 1, figsize=(COLUMN, 3.3), layout="constrained", height_ratios=(1.35, 1.0))
     series = [  # the caption gives n and C of each series
         ("numba_opt", 256, 100, "Numba-Opt, B = 256", "o", "-"),
         ("numba_opt", 1, 1000, "Numba-Opt, B = 1", "^", "-"),
