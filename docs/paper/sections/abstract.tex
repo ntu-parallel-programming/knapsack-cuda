@@ -2,7 +2,7 @@ Differentiable Knapsack and Top-k operators let a neural network select a subset
 budget while still passing gradients to the layers before it. A recent formulation smooths the dynamic
 program (DP) of the Knapsack problem and computes the layer output and its vector-Jacobian product with
 further sweeps over the DP table. A training step sweeps an $(n+1)\times(C+1)$ table several
-times for each instance with $n$ items and capacity $C$, and its authors' implementation runs these
+times for each instance with $n$ items and capacity $C$, and the original implementation runs these
 sweeps on the CPU. We present five successive CUDA implementations of the sweeps. Each after the first
 adds one optimization: rows in shared memory, reductions fused into the sweeps with recomputation instead of stored tables, one warp per
 instance with tuned launches for narrow rows, and several thread blocks per instance with cooperative

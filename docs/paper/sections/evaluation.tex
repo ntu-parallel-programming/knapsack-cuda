@@ -107,7 +107,7 @@ and \pn{a.knap.l4.fp32.big.max}\x. Across
 Suite~A, \pn{a.knap.l4.fp32.shortshare}\% of the FP32 Knapsack steps take less than a millisecond, with
 a median speedup of \pn{a.knap.l4.fp32.shortmedian}\x, against \pn{a.knap.l4.fp32.longmedian}\x for the
 longer ones. In FP64 the gains are smaller, a median of \pn{a.knap.l4.fp64.median}\x over the
-\pn{a.knap.l4.fp64.cases} Suite~A cases with an FP64 baseline, because this
+\pn{a.knap.l4.fp64.cases} Suite~A Knapsack cases with an FP64 baseline, because this
 consumer GPU executes FP64 arithmetic at a small fraction of its FP32 rate (Section~\ref{sec:counters}).
 At $n=100$ (Figure~\ref{fig:step}), an FP32 step of L4 takes \pn{ex.1.100.l4.fp32}\,ms for one instance, \pn{ex.256.100.l4.fp32}\,ms
 for 256 and \pn{ex.4096.100.l4.fp32}\,ms for 4096. Up to a few hundred instances the step time grows
@@ -118,8 +118,8 @@ CPU code, so comparing the two approximates the effect of the hardware, although
 parallelization and compiler. L0 has a median speedup of \pn{a.knap.l0.fp32.median}\x for the Suite~A Knapsack in
 FP32 and is slower in \pn{a.knap.l0.fp32.slow}\% of the cases. L1 to L4 gain most on large batches and
 on wide rows (Table~\ref{tab:ablation}). L3 has a higher median than L4, \pn{a.knap.l3.fp32.median}\x, although per case
-L4 takes a median of \pn{a.knap.l4l3.fp32.median} times as long as L3, because few cases lie near either
-median.
+L4 takes a median of \pn{a.knap.l4l3.fp32.median} times as long as L3. The gap comes from a few short steps
+near the medians.
 
 For the FP32 Knapsack in Suite~A, eager PyTorch has a median slowdown of \pn{a.knap.pt.fp32.inv}\x against the
 CPU, so a GPU does not help when every row costs several kernel launches from Python. Replaying its step as a CUDA graph gives a median speedup of \pn{a.knap.graphx.fp32.median}\x over
@@ -196,8 +196,8 @@ row costs a grid barrier regardless of its width, and beyond that it grows more 
 and Numba-Opt in FP64. With two
 stored tables instead of five, L4 leaves \pn{b.notrun.l4}\% of the Suite~B cases unmeasured, against \pn{b.notrun.l0}\% for L0 and \pn{b.notrun.pt}\% for PyTorch. Over the
 whole of Suite~B, L3 has a median speedup of \pn{b.knap.l3.fp32.median}\x over the CPU in FP32, against
-\pn{b.knap.l4.fp32.median}\x for L4. For a single instance most of this gain comes from multi-block
-execution, and for eight instances from L3.
+\pn{b.knap.l4.fp32.median}\x for L4. Multi-block execution gives most of this gain for one
+instance, and L3 already most of it for eight.
 
 \subsection{Contribution of Each Level}
 \label{sec:ablation}
@@ -219,7 +219,7 @@ rows in shared memory and dropping the $V$ table (L1) gives FP32 speedups over L
 \pn{abl.l1.fp32.min}\x to \pn{abl.l1.fp32.max}\x. Fusion and recomputation (L2) speed up a step by \pn{abl.l2.fp32.min}\x to
 \pn{abl.l2.fp32.max}\x over L0 in FP32 and reduce
 the measured peak memory of a step to \pn{abl.mem.l2.fp32.min} to \pn{abl.mem.l2.fp32.max} times that of
-L0. Tuned launches (L3) raise the largest FP32 speedup to \pn{abl.l3.fp32.max}\x. On S2 the tuner picks
+L0. Tuned launches (L3) raise the largest FP32 speedup to \pn{abl.l3.fp32.max}\x. On S2 in FP32 the tuner picks
 blocks of \pn{abl.s2.l3.threads} threads for the layer and the VJP over the 688 columns of a row and
 \pn{abl.s2.l3.valuethreads} for the value sweep, where L2 uses \pn{abl.s2.l2.threads}, and on S4, whose
 rows have 11 columns, it picks warp groups. Multi-block execution (L4) leaves S2, S4 and S5

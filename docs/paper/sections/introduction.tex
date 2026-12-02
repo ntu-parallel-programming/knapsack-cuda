@@ -53,7 +53,7 @@ at least 100 items, every measured FP32 case is \pn{a.knap.l4.fp32.big.min}\x to
 At the sizes of the Knapsack experiments of the original paper, $B=32$ and $n\le 100$, L4 only matches the
 CPU in FP32, with a median of \pn{a.knap.l4.fp32.orig.median}\x. For one or eight instances with capacities up to
 one million the median is \pn{b.knap.l4.fp32.median}\x, and
-\pn{b.knap.l4h.fp32.median}\x with the fixed launch rule. The GPU is slower than the CPU for small batches
+\pn{b.knap.l4h.fp32.median}\x with the fixed launch rule. The GPU is mostly slower than the CPU for small batches
 of short instances, where fixed costs per step such as kernel launches dominate, and for Top-k with few
 instances or few items. L4 is slower in \pn{a.topk.l4.fp32.slow}\% of all Top-k cases in FP32 and
 \pn{a.topk.l4.fp64.slow}\% in double precision (FP64).
