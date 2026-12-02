@@ -103,10 +103,10 @@ Suite~B, where capacities are larger. In Suite~A the
 FP32 median grows from \pn{a.knap.l4.fp32.b1.median}\x for single instances to
 \pn{a.knap.l4.fp32.b32.median}\x at $B=32$ and \pn{a.knap.l4.fp32.b256.median}\x at $B=256$, and all
 \pn{a.knap.l4.fp32.big.cases} cases with $B\ge 256$ and $n\ge 100$ lie between \pn{a.knap.l4.fp32.big.min}\x
-and \pn{a.knap.l4.fp32.big.max}\x. Most of
-these steps are short: \pn{a.knap.l4.fp32.shortshare}\% take less than a millisecond, with a median
-speedup of \pn{a.knap.l4.fp32.shortmedian}\x, against \pn{a.knap.l4.fp32.longmedian}\x for the longer
-ones. In FP64 the gains are smaller, a median of \pn{a.knap.l4.fp64.median}\x in Suite~A, because this
+and \pn{a.knap.l4.fp32.big.max}\x. Across
+Suite~A, \pn{a.knap.l4.fp32.shortshare}\% of the FP32 Knapsack steps take less than a millisecond, with
+a median speedup of \pn{a.knap.l4.fp32.shortmedian}\x, against \pn{a.knap.l4.fp32.longmedian}\x for the
+longer ones. In FP64 the gains are smaller, a median of \pn{a.knap.l4.fp64.median}\x in Suite~A, because this
 consumer GPU executes FP64 arithmetic at a small fraction of its FP32 rate (Section~\ref{sec:counters}).
 At $n=100$ (Figure~\ref{fig:step}), an FP32 step of L4 takes \pn{ex.1.100.l4.fp32}\,ms for one instance, \pn{ex.256.100.l4.fp32}\,ms
 for 256 and \pn{ex.4096.100.l4.fp32}\,ms for 4096. Up to a few hundred instances the step time grows

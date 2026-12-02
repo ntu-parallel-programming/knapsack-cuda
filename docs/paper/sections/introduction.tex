@@ -55,5 +55,5 @@ CPU, with a median of \pn{a.knap.l4.fp32.orig.median}\x. For one or eight instan
 one million the median is \pn{b.knap.l4.fp32.median}\x, mostly due to multi-block execution, and
 \pn{b.knap.l4h.fp32.median}\x with the fixed launch rule. The GPU is slower than the CPU for small batches
 of short instances, where fixed costs per step such as kernel launches dominate, and for Top-k with few
-instances or few items, where L4 is slower in \pn{a.topk.l4.fp32.slow}\% of the FP32 and
-\pn{a.topk.l4.fp64.slow}\% of the double-precision (FP64) cases.
+instances or few items. Over all Top-k cases, L4 is slower in \pn{a.topk.l4.fp32.slow}\% in FP32 and
+\pn{a.topk.l4.fp64.slow}\% in double precision (FP64).
