@@ -3,9 +3,9 @@
 
 We build the GPU implementation as a ladder of five levels. Each level keeps the previous one and adds
 one optimization, so that an ablation can attribute time and memory to each decision
-(Table~\ref{tab:levels}). All levels share one source for the arithmetic of the recursion and its
-derivatives, written as device functions that run on a \emph{group} of threads, and they support FP32
-and FP64.
+(Table~\ref{tab:levels}). All levels share one source for the arithmetic of a cell, and L1 to L4 also share
+the sweeps, written as device functions that run on a \emph{group} of threads: a warp, a block or
+several blocks. All levels support FP32 and FP64.
 
 \begin{table}[t]
   \caption{The ladder of CUDA implementations. The column Tables counts the $(B,n{+}1,C{+}1)$ tables
@@ -17,7 +17,7 @@ and FP64.
     Level & Adds & Tables \\
     \midrule
     L0 & One thread block per instance, one kernel per sweep & 2, 3, 5 \\
-    L1 & Rows of the forward sweep in shared memory, no $V$ table & 1, 2, 4 \\
+    L1 & Rows of every sweep in shared memory, no $V$ table & 1, 2, 4 \\
     L2 & Row sums fused into the sweeps, $E$ recomputed in the VJP & 1, 1, 2 \\
     L3 & One warp per instance for narrow rows, autotuned launches & 1, 1, 2 \\
     L4 & Several blocks per instance with grid synchronization & 1, 1, 2 \\
@@ -27,8 +27,8 @@ and FP64.
 
 \subsection{L0: One Block per Instance}
 
-The baseline level assigns one thread block to each instance, whose size is the next power of two of
-the row width, at least 32 and at most 1024 threads. The threads of the block stride over the
+The baseline level assigns one thread block to each instance. The block size is the next power of two of
+the row width, between 32 and 1024 threads. The threads of the block stride over the
 $C+1$ columns of a row and meet at a block barrier after every row, so a complete sweep is a single
 kernel launch instead of one framework operation per row. All tables live in global memory with 64-bit
 offsets. The row sums of the layer and of the VJP run as separate reduction kernels, and sampling uses
@@ -38,17 +38,18 @@ but it reads and writes every table in full and uses one block even when a row h
 \subsection{L1: Rows in Shared Memory}
 
 The forward recursion needs only rows $i-1$ and $i$ of $V$. L1 keeps these two rows of each instance in
-shared memory and stores only $Q$, which the later sweeps need. The $V$ table disappears. Rows wider
-than the shared memory of a block (an opt-in limit of 99\,KB per block on this GPU) fall back to two or
+shared memory and stores only $Q$, which the later sweeps need. The $V$ table disappears. The other
+sweeps also keep their current rows in shared memory, but still write their full tables. Rows too wide
+for the shared memory of a block (an opt-in limit of 99\,KB per block on this GPU) fall back to two or
 four rows of scratch space in global memory per instance, which keeps the memory saving but not the
 latency benefit.
 
 \subsection{L2: Fusion and Recomputation}
 
-The layer output $y_i=\sum_c E[i,c]\,Q[i,c]$ and the corresponding row sums of the VJP were computed by
-separate kernels that read whole tables back. L2 fuses these reductions into the sweeps that produce
-their operands: while the backward sweep computes row $i$ of $E$, the block reduces
-$E[i,\cdot]\,Q[i,\cdot]$ into $y_i$ and never writes $E$. The backward sweep of the VJP needs $E$ as
+Up to L1, the layer output $y_i=\sum_c E[i,c]\,Q[i,c]$ and the corresponding row sums of the VJP are
+computed by separate kernels that read whole tables back. L2 fuses these reductions into the sweeps that
+produce their operands: while the backward sweep reads row $i$ of $E$ to compute row $i-1$, the group
+reduces $E[i,\cdot]\,Q[i,\cdot]$ into $y_i$ and never writes an $E$ table. The backward sweep of the VJP needs $E$ as
 well, and L2 recomputes it on the fly from $Q$ instead of reading a stored table. Only $Q$ and $\dot V$
 remain, which reduces the tables kept during the VJP from four in L1 (five in L0) to two. This trades a
 few additional arithmetic operations per cell for a large reduction in memory traffic and footprint, the
@@ -57,31 +58,34 @@ trade-off that the authors of the operator suggest for large capacities~\cite{vi
 \subsection{L3: Warp Groups and Autotuning}
 
 For Top-k and for small capacities a row has few columns, yet L0 to L2 still give each instance a block
-of its own that meets at a block barrier after every row. L3 introduces warp groups: one warp of 32 threads handles one
-instance and synchronizes with a warp barrier, and several instances share a block. The best
-configuration depends on the batch size, the row width and the kernel family, so L3 tunes it per shape.
-Before a shape is first used, each candidate (warp groups, or block groups of 64 to 1024 threads) runs on
-a probe with the same batch and width but only enough rows to exceed the L2 cache a few times, and the
-fastest one is kept for that shape and kernel family. Unless stated otherwise, our measurements use these
+of its own whose threads meet at a barrier after every row. L3 introduces warp groups: one warp of 32 threads handles one
+instance and synchronizes with a warp barrier, and up to four instances share a block of 128 threads.
+The best launch depends on the batch size, the row width and the kernel family (value, layer or
+VJP), so L3 tunes it. Before a combination of batch size, row width, problem and regularizer is first
+used, each candidate (warp groups, or blocks from 64 threads up to the next power of two of the row
+width) runs on a probe with the same batch and width but only enough rows to exceed the L2 cache a few
+times, at most $n$. The fastest one is kept for that combination and kernel family, also for problems
+that differ only in $n$. Unless stated otherwise, our measurements use these
 tuned launches, and Section~\ref{sec:fixed} compares them with the fixed rule that the layer uses by
 default.
 
 \subsection{L4: Several Blocks per Instance}
 
-With a few instances and wide rows, one block per instance leaves most of the GPU idle. A single instance
+With few instances and wide rows, one block per instance leaves most of the GPU idle. A single instance
 uses one of the \pn{env.sms} streaming multiprocessors (SMs). L4 lets one instance span several blocks.
-Each sweep becomes one cooperative launch~\cite{nvidia2024cuda}, and the blocks of an instance meet at a
-grid-wide barrier after every row, because column $c-w_i$ of the previous row may belong to another
+Each sweep becomes one cooperative launch~\cite{nvidia2024cuda} for the whole batch, and all its blocks
+meet at a grid barrier after every row, because column $c-w_i$ of the previous row may belong to another
 block (Figure~\ref{fig:dependency}). The rows then live in global memory, and consecutive rows are
-mostly served by the L2 cache (Section~\ref{sec:counters}). Two details make this safe and reproducible. First, a grid
-barrier requires all blocks of the launch to be resident at once. Before every launch, L4 compares the
-number of blocks with a capacity computed from the occupancy of the kernels and refuses a larger launch
-instead of risking a deadlock. Second, the row sums of the layer and the VJP now span several blocks.
+mostly served by the L2 cache (Section~\ref{sec:counters}). A grid barrier requires all blocks of the
+launch to be resident at once, so before every launch L4 checks the number of blocks against
+the occupancy limit of the kernels and refuses a larger launch instead of risking a deadlock.
+The row sums of the layer and the VJP now span several blocks.
 Each block writes a partial sum, and a small kernel adds the partials in a fixed order without atomics,
 so the results of a given launch configuration are bitwise reproducible. To choose a launch, L4 starts
-from the decision of L3 for the same shape and switches to a grid launch only if it is at least 10\% faster on the probe. Otherwise it
-runs exactly the L3 launch. For example, a single Knapsack instance with $C=100\,000$ runs on
-\pn{abl.tiles.fp32} blocks of \pn{abl.tilethreads.fp32} threads in FP32.
+from the decision of L3 and, for each kernel family, also times up to two grid launches with blocks of 256
+or 1024 threads and as many blocks per instance as can be resident, at most one per 256 or 1024 columns
+and at least two. It
+switches to the faster grid launch only if that is at least 10\% faster on the probe.
 The price of this level is one grid barrier per row, which sets a lower bound on the time of a sweep
 when rows are short (Figure~\ref{fig:capacity}).
 
@@ -94,10 +98,10 @@ kernel at every level.
 
 Synchronization bugs in such kernels, for example a missing barrier between two rows, often pass tests
 on a GPU because the warps happen to run in a benign order. We therefore compile the same device
-functions for a CPU emulator that runs the threads of a group one at a time between barriers, in forward
-or in reverse order, and fills all row buffers with NaN before each launch. A missing barrier then lets a
+functions for a CPU emulator. For L1 to L4 it runs the threads of a group one at a time between
+barriers, in forward or in reverse order, and fills all row buffers with NaN before each launch. The L0
+kernels run on it with one concurrent CPU thread per GPU thread. A missing barrier then lets a
 thread read a row that its neighbors have not written, which produces a wrong result on every run
-instead of a rare race. The rules that decide between shared and global rows and the number of instances
-per block are tested on the CPU as well. On the GPU, every level is compared against the official
-implementation, and the kernels run under the memory, race and synchronization checkers of NVIDIA's
-compute-sanitizer.
+instead of a rare race. On the GPU, every level is compared against the official
+implementation, and the kernels of L1 to L4 run on small Tsallis problems in FP64 under the memory, race and
+synchronization checkers of NVIDIA's compute-sanitizer.

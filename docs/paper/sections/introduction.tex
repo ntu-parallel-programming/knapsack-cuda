@@ -6,54 +6,54 @@ then pick the best subset whose total weight fits a budget, as in decision-focus
 loss is measured after a combinatorial solver~\cite{elmachtoub2022spo,mandi2024dfl,tang2024pyepo}. Such
 a selection is piecewise constant in the predicted values, so its gradient is zero almost everywhere and
 backpropagation stops at it. Several relaxations make selection differentiable, for example random
-perturbations of the solver input~\cite{berthet2020perturbed,niepert2021imle}, interpolation of a
-blackbox solver~\cite{vlastelica2020blackbox}, or regularized optimal transport and sorting for Top-k
-selection~\cite{cuturi2019ranking,xie2020topk,blondel2020sorting}.
+perturbations of the solver input~\cite{berthet2020perturbed,niepert2021imle} or regularized optimal
+transport for Top-k selection~\cite{cuturi2019ranking,xie2020topk}.
 
 Vivier-Ardisson et al.~\cite{vivierardisson2026knapsack} recently proposed differentiable Knapsack and
 Top-k operators that start from the classical dynamic program (DP) for the 0-1 Knapsack
-problem~\cite{martello1990knapsack}. Replacing the maximum in the Bellman recursion with a smooth
+problem~\cite{martello1990knapsack}. Replacing the maximum in the Bellman recursion with a smoothed
 maximum~\cite{mensch2018differentiable} turns the optimal value into a smooth function of the item
-values. Its gradient is the relaxed selection, and its vector-Jacobian product (VJP), needed for
-backpropagation, comes from further sweeps over the DP table. The approach handles arbitrary integer
+values. Its gradient is the relaxed selection, and the vector-Jacobian product (VJP) of the selection,
+needed for backpropagation, comes from further sweeps over the DP table. The approach handles arbitrary integer
 weights, exact Top-k as a special case, and sparse regularizers, and it can sample discrete subsets.
 
 These operators are expensive. For a batch of $B$ instances with $n$ items and capacity $C$, one
 training step sweeps $B$ tables of $(n+1)\times(C+1)$ cells four times, and the rows of each
 sweep are processed in order. The authors provide a just-in-time compiled CPU implementation in
 Numba~\cite{lam2015numba} and state that they chose it ``to achieve high-performance execution without
-custom CUDA kernels.'' They also name the $O(nC)$ memory of the stored tables as a limitation and
-suggest recomputation as a remedy. A model whose other layers run on a GPU must therefore copy its
-values to the host in every step or rely on a framework implementation. An eager implementation in
-PyTorch~\cite{paszke2019pytorch}, which issues a few tensor operations per DP row, is slower than
-a tuned CPU implementation in most single-precision Knapsack training steps of our benchmark, even
-when its step is replayed as a CUDA graph (Section~\ref{sec:eval}).
+custom CUDA kernels.'' A model whose other layers run on a GPU must therefore copy its values to the
+host in every step or rely on a framework implementation. A PyTorch implementation~\cite{paszke2019pytorch}
+that issues a few tensor operations per DP row is slower than our tuned CPU implementation in most of
+our single-precision Knapsack benchmarks, whether it runs eagerly or is replayed as a CUDA graph
+(Section~\ref{sec:eval}). The authors also name the $O(nC)$ memory of the stored tables as a limitation
+and suggest recomputation as a remedy.
 
-This paper shows how to run these DPs efficiently on a GPU and measures what each design decision
-contributes. We are not aware of other GPU kernels for these operators. Besides standard techniques such
+We run these DPs on a GPU and measure what each design decision contributes. We are not aware of other GPU kernels for these operators. Besides standard techniques such
 as shared memory and warp-level execution, our kernels recompute the marginals inside the backward sweep of the
-VJP instead of storing them, and choose per shape between warp, block and grid execution, with
-deterministic grid-wide reductions. We make the following contributions.
+VJP instead of storing them, and choose per shape between warp, block and multi-block execution. We make the following contributions.
 \begin{itemize}
   \item We design five successive CUDA implementations, L0 to L4. Each of L1 to L4 adds one
     optimization to the previous level: rows in shared memory, fused reductions with recomputation, one
     warp per instance with tuned launches, and several thread blocks per instance with cooperative grid
-    synchronization and deterministic reductions. The first two reduce the tables stored for the VJP
-    from five to two. We test the kernels on a CPU emulator that runs the threads of a group one at a
-    time in forward or reverse order and fills the row buffers with NaN (Section~\ref{sec:design}).
-  \item We evaluate them on an RTX~4090 over \pn{cases.shapes} problem shapes, three regularizers and
+    synchronization and deterministic reductions. L1 and L2 reduce the tables stored for the VJP
+    from five to two. A CPU emulator turns missing barriers into deterministic errors
+    (Section~\ref{sec:design}).
+  \item We evaluate them on an RTX~4090 over \pn{cases.shapes.measured} problem shapes, three regularizers and
     two precisions against the official CPU code, a tuned CPU implementation at
-    several thread counts and a PyTorch implementation, run eagerly and as a CUDA graph. An ablation and
-    Nsight Compute counters attribute the gains. We also compare tuned launches with the fixed launch
-    rule of the layer and report the regimes in which the GPU is slower (Section~\ref{sec:eval}).
+    several thread counts and a PyTorch implementation, run eagerly and as a CUDA graph. We break down
+    the gains with an ablation and Nsight Compute counters, compare tuned launches with the fixed launch
+    rule of our PyTorch layer and report the regimes in which the GPU is slower
+    (Section~\ref{sec:eval}).
 \end{itemize}
 
-In our main benchmark, the final implementation (L4) with tuned launches has a median speedup of
+In the training regime of our benchmark, the final implementation (L4) with tuned launches has a median speedup of
 \pn{a.knap.l4.fp32.median}\x for a single-precision (FP32) training step of the Knapsack layer, over the
-fastest measured CPU run that is at least as precise. The speedup depends strongly on the batch size and
-grows from \pn{a.knap.l4.fp32.b32.median}\x at $B=32$, the batch size of the Knapsack experiment of the
-original paper, to \pn{a.knap.l4.fp32.b256.median}\x at $B=256$. For one or eight instances with capacities up
-to one million it is \pn{b.knap.l4.fp32.median}\x, mostly due to multi-block execution, and
-\pn{b.knap.l4h.fp32.median}\x with the fixed launch rule of the layer. The GPU is slower than the CPU for
-small batches of short instances, where launch latency dominates, and for most Top-k configurations with
-fewer than 256 instances.
+fastest measured CPU run that is at least as precise. The speedup depends strongly on the number and size of the instances. With 256 to 4096 instances of
+at least 100 items, every measured FP32 case is \pn{a.knap.l4.fp32.big.min}\x to \pn{a.knap.l4.fp32.big.max}\x faster.
+At the sizes of the Knapsack experiments of the original paper, $B=32$ and $n\le 100$, L4 only matches the
+CPU in FP32, with a median of \pn{a.knap.l4.fp32.orig.median}\x. For one or eight instances with capacities up to
+one million the median is \pn{b.knap.l4.fp32.median}\x, and
+\pn{b.knap.l4h.fp32.median}\x with the fixed launch rule. The GPU is slower than the CPU for most small batches
+of short instances, where fixed costs such as kernel launches dominate, and for most Top-k cases with few
+instances or few items. L4 is slower in \pn{a.topk.l4.fp32.slow}\% of all Top-k cases in FP32 and
+\pn{a.topk.l4.fp64.slow}\% in double precision (FP64).

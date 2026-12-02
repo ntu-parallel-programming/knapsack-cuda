@@ -6,8 +6,9 @@
 An instance has item values $\theta\in\mathbb{R}^n$, integer weights $w\in\mathbb{N}^n$ and a capacity
 $C$. Let $V[i,c]$ be the best value that the first $i$ items can reach with capacity $c$. The Bellman
 recursion compares skipping item $i$ with taking it~\cite{martello1990knapsack}. Vivier-Ardisson
-et al.~\cite{vivierardisson2026knapsack} replace its maximum by a smoothed maximum $\maxo$ defined by a
-strictly convex regularizer $\Omega$ on the two-point simplex:
+et al.~\cite{vivierardisson2026knapsack} replace its maximum by the smoothed maximum
+$\maxo(a,b)=\max_{q\in[0,1]}\,qa+(1-q)b-\gamma\,\Omega(q,1-q)$ with temperature $\gamma>0$ and a strictly
+convex regularizer $\Omega$:
 \begin{equation}
   V[i,c] = \maxo\bigl(\theta_i + V[i-1,c-w_i],\, V[i-1,c]\bigr)
   \label{eq:recursion}
@@ -16,62 +17,62 @@ for $w_i\le c$ and $V[i,c]=V[i-1,c]$ otherwise, for $i=1,\dots,n$ and $c=0,\dots
 $V[0,\cdot]=0$. The smoothed optimal value is
 $V[n,C]$, and the operator is its gradient $y=\nabla_\theta V[n,C]\in[0,1]^n$, a relaxed selection
 mask. The quantity $Q[i,c]=\partial V[i,c]/\partial\theta_i$ is the weight that cell $(i,c)$ gives to
-taking item $i$. With Shannon entropy, $\maxo$ is a log-sum-exp with temperature $\gamma$ and $Q$ is a
-logistic function of the difference of the two options. The Gini and 1.5-Tsallis regularizers are
+taking item $i$. With Shannon entropy, $\maxo$ is a log-sum-exp and $Q$ is a logistic function of the difference of the two options. The Gini and 1.5-Tsallis regularizers are
 sparse: $Q$ becomes exactly 0 or 1 when the two options differ enough, which yields sparse selections.
-Top-k selection is the special case $w=\mathbf{1}$ and $C=k$, with the first row set to $-\infty$
-outside column 0 so that exactly $k$ items are chosen.
+Top-k selection is the special case $w=\mathbf{1}$ and $C=k$, with $V[0,c]=-\infty$ for $c\ge 1$ so that
+exactly $k$ items are chosen.
 
 \subsection{The Four Algorithms}
 
-The operator is computed by four algorithms, each a sweep over the rows of the table. Algorithm~1
+Four algorithms of~\cite{vivierardisson2026knapsack} sweep over the rows of the table. Algorithm~1
 (\emph{value}) is a forward sweep over $i=1,\dots,n$ that evaluates~\eqref{eq:recursion} and stores $Q$
-for the later sweeps. Algorithm~2 (\emph{layer}) is a backward sweep over $i=n,\dots,1$ that propagates
-the marginal probability $E[i,c]$ that the smoothed solution passes through state $(i,c)$ and
-accumulates $y_i=\sum_c E[i,c]\,Q[i,c]$. Algorithm~3 (\emph{sampling}) draws exact subsets from the
-distribution defined by $Q$, one item at a time from $i=n$ down to 1. Algorithm~4 computes the VJP
-$z^\top\nabla_\theta y$ for a cotangent $z$, which is the gradient of $\langle y,z\rangle$ with respect
+for the later sweeps. Algorithm~2 (\emph{layer}) is a backward sweep over $i=n,\dots,1$ that accumulates
+$y_i=\sum_c E[i,c]\,Q[i,c]$ while propagating the marginal probability $E[i,c]$ that a subset drawn from
+the distribution defined by $Q$ passes through state $(i,c)$. Algorithm~3 (\emph{sampling}) draws subsets exactly from the
+distribution defined by $Q$, one item at a time from $i=n$ down to 1. Algorithm~4 (\emph{VJP}) computes
+$z^\top\nabla_\theta y$ for a cotangent $z$, the gradient of $\langle y,z\rangle$ with respect
 to $\theta$. Since $y=\nabla_\theta V[n,C]$, the inner product $\langle y,z\rangle$ is the directional
 derivative of $V[n,C]$ along $z$. A forward sweep computes it by propagating
 $\dot V[i,c]=\langle\nabla_\theta V[i,c],z\rangle$ through the table, and a backward sweep
 differentiates the result with respect to $\theta$.
 When the operator is a hidden layer, a training step runs Algorithms 1, 2 and 4: one forward pass and
 one backward pass of the layer. We call this sequence a \emph{step} and use it as the main measure. The
-reference implementation keeps $V$, $Q$ and $E$ as full tables and adds $\dot V$ and its adjoint for the
-VJP, so the memory of a step grows as $O(BnC)$ for a batch of $B$ instances.
+authors' implementation keeps $V$, $Q$ and $E$ as full tables and adds $\dot V$ and $\dot E$, the
+derivatives of $V$ and $E$ along $z$, for the VJP, so the memory of a step grows as $O(BnC)$ for a batch
+of $B$ instances.
 
 \begin{figure}[t]
   \centering
   \begin{tikzpicture}[
       cell/.style={draw=black!45, minimum width=4.6mm, minimum height=4.6mm, inner sep=0pt},
       dep/.style={-{Stealth[length=1.6mm]}, thick, black!80},
-      font=\footnotesize]
+      font=\fontfamily{ptm}\selectfont\footnotesize]
     \foreach \c in {0,...,11} {
       \node[cell] (a\c) at (\c*0.46, 0) {};
       \node[cell] (b\c) at (\c*0.46, -0.62) {};
     }
-    \node[anchor=east] at ($(a0.west)+(-0.05,0)$) {$i-1$};
-    \node[anchor=east] at ($(b0.west)+(-0.05,0)$) {$i$};
+    \node[anchor=east] at ($(a0.west)+(-0.05,0)$) {\textit{i}\,\textminus\,1};
+    \node[anchor=east] at ($(b0.west)+(-0.05,0)$) {\textit{i}};
     \node[cell, fill=black!12] at (a9) {};
     \node[cell, fill=black!12] at (a5) {};
     \node[cell, fill=black!35] at (b9) {};
     \draw[dep] (a9.south) -- (b9.north);
     \draw[dep] (a5.south east) -- (b9.north west);
-    \node[anchor=south, font=\footnotesize] at (a5.north) {$c-w_i$};
-    \node[anchor=south, font=\footnotesize] at (a9.north) {$c$};
+    \node[anchor=south] at (a5.north) {\textit{c}\,\textminus\,\textit{w}\kern0.04em\raisebox{-0.45ex}{\textit{i}}};
+    \node[anchor=south] at (a9.north) {\textit{c}};
     \draw[decorate, decoration={brace, mirror, amplitude=3pt}, black!70]
       ($(b0.south west)+(0,-0.06)$) -- ($(b5.south east)+(0,-0.06)$)
-      node[midway, below=3pt, font=\footnotesize] {block 1};
+      node[midway, below=3pt] {block 1};
     \draw[decorate, decoration={brace, mirror, amplitude=3pt}, black!70]
       ($(b6.south west)+(0,-0.06)$) -- ($(b11.south east)+(0,-0.06)$)
-      node[midway, below=3pt, font=\footnotesize] {block 2};
+      node[midway, below=3pt] {block 2};
   \end{tikzpicture}
   \caption{Dependencies of the recursion~\eqref{eq:recursion}. Cell $(i,c)$ reads row $i-1$ at columns
     $c$ and $c-w_i$, so all cells of a row are independent and rows are sequential. L0 to L3 sweep a row
     with one thread block or one warp per instance. L4 splits a row over several blocks, which must meet
     at a grid-wide barrier before the next row because $c-w_i$ can lie in another block.}
-  \Description{Two rows of the DP table. An arrow goes from cell (i-1, c) and from cell (i-1, c-w_i) to
-    cell (i, c). A brace marks the columns handled by two thread blocks.}
+  \Description{Two rows of the DP table. Arrows go from cells (i-1, c) and (i-1, c-w_i) to cell (i, c).
+    Two braces mark the columns handled by each of two thread blocks.}
   \label{fig:dependency}
 \end{figure}
 
@@ -81,9 +82,9 @@ Equation~\eqref{eq:recursion} defines a wavefront along the rows~\cite{muraoka19
 $(i,c)$ depends only on row $i-1$ (Figure~\ref{fig:dependency}). Every sweep is therefore a sequence of
 $n$ dependent row updates, each parallel over the $C+1$ columns of a row and over the $B$ independent
 instances. The backward sweeps read row $i+1$ at columns $c$ and $c+w_{i+1}$ and have the same
-structure in reverse. The total work of a step is $O(BnC)$, with $O(n)$ row updates in sequence. Two properties
-shape the GPU design. First, the per-row parallelism $B(C+1)$ ranges in
-our benchmarks over almost seven orders of magnitude, from a single Top-k instance with two columns
-($C=k=1$) to thousands of instances with thousands of columns or a single capacity of one million. Second, the sweeps read and write whole tables, so in FP32 their cost is dominated by
-memory traffic unless the tables are avoided. On a GPU with little FP64 throughput, FP64 steps are limited
+structure in reverse. The total work of a step is $O(BnC)$, with $O(n)$ row updates in sequence. The per-row parallelism $B(C+1)$ spans
+almost seven orders of magnitude over the measured shapes, from a single Top-k instance with two columns
+($C=k=1$) to eight instances with a capacity of one million. The sweeps also read and write whole
+tables, so in FP32, memory traffic is a large part of their cost for large batches unless the tables are
+avoided. On a GPU with little FP64 throughput, FP64 steps are limited
 by arithmetic instead (Section~\ref{sec:counters}).

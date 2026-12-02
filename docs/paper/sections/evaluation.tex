@@ -5,7 +5,7 @@
 \label{sec:setup}
 
 \paragraph{Platform.} All measurements run on one workstation (Table~\ref{tab:setup}). The Linux guest
-runs under WSL2 on Windows, where GPU work passes through the Windows display driver.
+runs under the Windows Subsystem for Linux (WSL2), where GPU work passes through the Windows display driver.
 
 \begin{table}[t]
   \caption{Experimental platform.}
@@ -16,31 +16,34 @@ runs under WSL2 on Windows, where GPU work passes through the Windows display dr
 
 \paragraph{Baselines.} We compare against four implementations of the same algorithms.
 \emph{Official} is the authors' Numba code called unchanged~\cite{vivierardisson2026knapsack}, which we
-ran in FP64 with 1 and \pn{env.threads} threads on the Suite~A shapes with $B\le 256$ and $n\le 250$.
+ran in FP64 with 1 and \pn{env.threads} threads on the shapes of Suite~A below with $B\le 256$ and
+$n\le 250$.
 \emph{Numba-Opt} is our tuned CPU version of it. It keeps the recursions, the stored tables and the
 treatment of infeasible states, but dispatches on integer codes instead of comparing regularizer names
-in every cell, and it parallelizes either over the batch or over the columns of a row, whichever is
-faster for the shape. \emph{PyTorch} is an eager implementation on the GPU that vectorizes each row over
+in every cell. It parallelizes over the batch when there are at least as many instances as threads,
+and otherwise over the batch or over the columns of a row, whichever is faster for each operation on a
+short probe. \emph{PyTorch} is an eager implementation on the GPU that vectorizes each row over
 the batch and the capacities and loops over the items in Python. \emph{PyTorch graph} captures the same
 step once per shape in a CUDA graph~\cite{nvidia2024cuda} and replays it, which removes the interpreter
-and launch overhead of the loop but keeps its kernels. Our implementations are L0 to L4, with the tuned
-launches of Section~\ref{sec:design}. \emph{L3 fixed} and \emph{L4 fixed} use the fixed launch rule of the
-layer instead (Section~\ref{sec:fixed}).
+and launch overhead of the loop but keeps its kernels. \emph{L3 fixed} and \emph{L4 fixed} use the
+fixed launch rule of the layer instead of tuned launches (Section~\ref{sec:fixed}).
 
-\paragraph{Workloads.} Problems follow the protocol of the original paper. Item values are integers
-drawn from a polynomial model of Gaussian features, Knapsack weights are integers from 3 to 8 with
-$C=\lfloor 2.75n\rfloor$, and Top-k uses unit weights with $k$ equal to 10\% of $n$. Suite~A, the
+\paragraph{Workloads.} Problems follow the protocol of the original paper, except that the
+capacity depends only on $n$. Item values are integers drawn from a polynomial model of Gaussian
+features, Knapsack weights are integers from 3 to 8 with $C=\lfloor 2.75n\rfloor$, half the expected
+total weight, and Top-k uses unit weights with $k$ equal to 10\% of $n$. Suite~A, the
 training regime, covers batch sizes $B$ of 1, 32, 256, 1024 and 4096 and $n$ of 10, 25, 50, 100, 250, 500
 and 1000 items for both problems and the Shannon, Gini and Tsallis regularizers, with temperature
 $\gamma=5$. Suite~B scales the capacity of the Knapsack from $10^3$ to $10^6$ for $B$ of 1 and 8 and $n$
 of 100 and 1000, with weights drawn up to $4C/n$. The ablation uses seven shapes S1 to S7
-(Table~\ref{tab:ablation}), and a CPU scaling suite varies the number of threads. A follow-up run on the
+(Table~\ref{tab:ablation}), and a CPU scaling suite varies the number of threads. Suites A and B measure L0, L3 and L4 with the
+tuned launches of Section~\ref{sec:design}, and the ablation all five levels. A follow-up run on the
 next day repeated the training steps of Suites A and B for the variants added after the main run:
 Numba-Opt with more thread counts, PyTorch graph, L3 fixed and L4 fixed. Over all suites we recorded
 \pn{cases.total} configurations (counting each operation, precision and implementation, \pn{cases.followup}
 of them in the follow-up run), of which \pn{cases.measured} were measured and the rest exceeded the memory
-limit. We analyze the training steps, and these counts also include the individual operations and
-sampling. A \emph{case} is a problem shape with a regularizer, in one precision.
+limit. These counts include the individual operations and sampling, but apart from the errors in
+Table~\ref{tab:accuracy} we analyze only the training steps. A \emph{case} is a problem shape with a regularizer, in one precision.
 
 \paragraph{Method.} Inputs and the DP state that an operation needs are prepared on the device before
 timing, so host transfers are excluded for all implementations. Allocation of the tables inside an
@@ -50,28 +53,28 @@ their pages in every call. PyTorch graph allocates its buffers once when it capt
 runs an untimed preparation, which includes the launch tuning of L3 and L4, and one untimed warm-up call.
 A configuration then runs timed calls until it reaches \pn{method.mintotal}\,s or 100 calls, with at
 least five calls, or three when a call exceeds 10\,s. We report the median. GPU calls are timed with CUDA
-events. The spread of a GPU step, the distance between the 10th and 90th percentile of its calls
-relative to their median, is \pn{var.spread50}\% for the median step. One in ten steps shorter than a
-millisecond has a spread above \pn{var.spread90.short}\%, and one in ten longer steps a spread above
-\pn{var.spread90.long}\%. A configuration whose estimated memory exceeds \pn{method.memfrac}\% of the
+events, and we did not lock the GPU clocks. For the steps of our CUDA implementations, the spread of the
+calls, the distance between their 10th and 90th percentiles relative to their median, has a median of
+\pn{var.spread50}\%. One in ten steps shorter than a millisecond has a spread above
+\pn{var.spread90.short}\%, and one in ten longer steps a spread above \pn{var.spread90.long}\%. A configuration whose estimated memory exceeds \pn{method.memfrac}\% of the
 free memory, or whose single call exceeds \pn{method.maxcall}\,s, is not measured. Speedups use only
-configurations that both implementations completed.
+cases that both implementations completed.
 
 \paragraph{Speedup baseline.} We measured Numba-Opt with \pn{cpu.counts.fp64} threads in both
 precisions. The main run covered 1 and \pn{env.threads} threads in FP64 and \pn{env.threads} threads in
 FP32, and the follow-up run the other counts. No thread count is best overall (Section~\ref{sec:cpu}). An
-FP64 GPU result is therefore divided by the fastest FP64 run of the same case over all thread counts and
-both days, which favors the CPU. An FP32 GPU result is divided by the fastest run in either precision,
-because an FP64 result can replace an FP32 one. With all threads, the median FP32 step takes
-\pn{cpu.fp32over64.top} times as long as the FP64 one, but with one thread FP32 is not faster (median
-ratio \pn{cpu.fp32over64.t1}), and the FP64 run is the faster one in \pn{cpu.fp32from64}\% of the FP32
+FP64 GPU result is therefore divided by the fastest FP64 run of the same case at these thread counts
+on both days, which favors the CPU. An FP32 GPU result is divided by the fastest run in either
+precision, because an FP64 result can replace an FP32 one. The median ratio of FP32 to FP64 step time
+is \pn{cpu.fp32over64.top} with all threads but \pn{cpu.fp32over64.t1} with one thread, whose FP32 runs
+come from the follow-up run. The FP64 run is the faster one in \pn{cpu.fp32from64}\% of the FP32
 cases.
 
 \subsection{Overall Speedup}
 
 \begin{table}[t]
-  \caption{Speedup of a training step of L4 over the fastest Numba-Opt run of at least the same
-    precision, over all three regularizers. $N$ counts the cases and Slower the share of them in which L4
+  \caption{Speedup of a training step of L4 with tuned launches over the fastest Numba-Opt run of
+    at least the same precision, for all three regularizers. A and B name the suites. $N$ counts the cases and Slower the share of them in which L4
     is slower. The last column is the median speedup over the faster PyTorch variant (eager or graph) on
     the cases that L4 and at least one PyTorch variant measured.}
   \label{tab:summary}
@@ -87,49 +90,52 @@ cases.
     $B\le 256$ and $n\le 250$. We show PyTorch, PyTorch graph and L0 only in FP32. CPU implementations
     are shown with their fastest thread count. Other missing points exceeded the memory limit.}
   \Description{Three log-log panels for batch sizes 1, 256 and 4096. For 256 and 4096 instances and at
-    least 50 items, L4 lies one to two orders of magnitude below Numba-Opt. For a single instance all
-    implementations except the two PyTorch variants lie within about an order of magnitude of each
-    other. PyTorch is slowest for small problems, and
-    PyTorch graph lies several times below it but above L4.}
+    least 50 items, L4 in FP32 lies one to two orders of magnitude below Numba-Opt. For a single instance
+    Numba-Opt, L0 and L4 lie within about an order of magnitude of each other. PyTorch is slowest for
+    small problems, and PyTorch graph lies several times below it but above L4.}
   \label{fig:step}
 \end{figure*}
 
 Table~\ref{tab:summary} summarizes the speedup of a training step with tuned launches. For the Knapsack
 layer in FP32,
 L4 has a median speedup of \pn{a.knap.l4.fp32.median}\x in Suite~A and \pn{b.knap.l4.fp32.median}\x in
-Suite~B, where capacities are larger. These medians depend on the grid of batch sizes. In Suite~A the
+Suite~B, where capacities are larger. In Suite~A the
 FP32 median grows from \pn{a.knap.l4.fp32.b1.median}\x for single instances to
-\pn{a.knap.l4.fp32.b32.median}\x at $B=32$ and \pn{a.knap.l4.fp32.b256.median}\x at $B=256$. In FP64
-the gains are smaller, a median of \pn{a.knap.l4.fp64.median}\x in Suite~A, because the consumer GPU
-executes FP64 arithmetic at a small fraction of its FP32 rate (Section~\ref{sec:counters}).
-Figure~\ref{fig:step} shows how the step time scales with the batch size and the number of items. At
-$n=100$, an FP32 step of L4 takes \pn{ex.1.100.l4.fp32}\,ms for one instance, \pn{ex.256.100.l4.fp32}\,ms
+\pn{a.knap.l4.fp32.b32.median}\x at $B=32$ and \pn{a.knap.l4.fp32.b256.median}\x at $B=256$, and all
+\pn{a.knap.l4.fp32.big.cases} cases with $B\ge 256$ and $n\ge 100$ lie between \pn{a.knap.l4.fp32.big.min}\x
+and \pn{a.knap.l4.fp32.big.max}\x. Across
+Suite~A, \pn{a.knap.l4.fp32.shortshare}\% of the FP32 Knapsack steps take less than a millisecond, with
+a median speedup of \pn{a.knap.l4.fp32.shortmedian}\x, against \pn{a.knap.l4.fp32.longmedian}\x for the
+longer ones. In FP64 the gains are smaller, a median of \pn{a.knap.l4.fp64.median}\x over the
+\pn{a.knap.l4.fp64.cases} Suite~A Knapsack cases with an FP64 baseline, because this
+consumer GPU executes FP64 arithmetic at a small fraction of its FP32 rate (Section~\ref{sec:counters}).
+At $n=100$ (Figure~\ref{fig:step}), an FP32 step of L4 takes \pn{ex.1.100.l4.fp32}\,ms for one instance, \pn{ex.256.100.l4.fp32}\,ms
 for 256 and \pn{ex.4096.100.l4.fp32}\,ms for 4096. Up to a few hundred instances the step time grows
-little, and beyond that roughly in proportion to the batch, which is why the speedup rises with $B$. At $B=256$ the CPU takes \pn{ex.256.100.cpu.fp32}\,ms, a
-speedup of \pn{ex.256.100.l4x.fp32}\x.
+little, so the speedup rises, and beyond that the time grows roughly in proportion to the batch.
 
 Part of this gain comes from the algorithm and part from the hardware. L0 stores the same tables as the
 CPU code, so comparing the two approximates the effect of the hardware, although they also differ in
-parallelization and compiler. L0 has a median speedup of \pn{a.knap.l0.fp32.median}\x for the Knapsack in
-FP32 and is slower in \pn{a.knap.l0.fp32.slow}\% of the cases. The median speedup thus rises from
-\pn{a.knap.l0.fp32.median}\x with L0 to \pn{a.knap.l4.fp32.median}\x with L4, and L1 to L4 gain most on
-large batches and on wide rows (Table~\ref{tab:ablation}).
+parallelization and compiler. L0 has a median speedup of \pn{a.knap.l0.fp32.median}\x for the Suite~A Knapsack in
+FP32 and is slower in \pn{a.knap.l0.fp32.slow}\% of the cases. L1 to L4 gain most on large batches and
+on wide rows (Table~\ref{tab:ablation}). L3 has a higher median than L4, \pn{a.knap.l3.fp32.median}\x, although per case
+L4 takes a median of \pn{a.knap.l4l3.fp32.median} times as long as L3. The gap comes from a few short steps
+near the medians.
 
-For the FP32 Knapsack, eager PyTorch has a median slowdown of \pn{a.knap.pt.fp32.inv}\x against the
-CPU, which shows that running on a GPU is not enough when every row costs several kernel launches from
-Python. Replaying its step as a CUDA graph gives a median speedup of \pn{a.knap.graphx.fp32.median}\x over
+For the FP32 Knapsack in Suite~A, eager PyTorch has a median slowdown of \pn{a.knap.pt.fp32.inv}\x against the
+CPU, so a GPU does not help when every row costs several kernel launches from Python. Replaying its step as a CUDA graph gives a median speedup of \pn{a.knap.graphx.fp32.median}\x over
 eager execution. On the
 \pn{a.knap.graphx.fp32.cases} cases that both variants measured, eager PyTorch is slower than the CPU in
 \pn{a.knap.pt.fp32.sharedslow}\% and PyTorch graph still in \pn{a.knap.ptg.fp32.slow}\%, likely because it
-still runs several small kernels per row. The other \pn{a.knap.ptonly.fp32} cases, with the largest
+runs several small kernels per row. The other \pn{a.knap.ptonly.fp32} cases, with the largest
 tables, exceeded the memory limit of the follow-up run and were measured only eagerly. L4 has a median
 speedup of \pn{a.knap.l4pt.fp32.median}\x over the faster PyTorch variant of each case.
 
 \begin{figure*}[t]
   \centering
   \includegraphics[width=\textwidth]{speedup_heatmaps}
-  \caption{Speedup of a training step of L4 over the fastest Numba-Opt run of at least the same precision
-    (Suite~A, Shannon only). Blue cells are faster on the GPU, red cells slower. Cells marked n/a were not
+  \caption{Speedup of a training step of L4 with tuned launches over the fastest Numba-Opt run of at
+    least the same precision (Suite~A, Shannon only). Blue cells mark cases in which the GPU is faster, red cells cases in which it
+    is slower. Cells marked n/a were not
     measured by at least one of the two implementations because of the memory limit.}
   \Description{Four heatmaps over batch size and number of items, for Knapsack and Top-k in FP32 and FP64.
     Speedups are largest for large batches and many items. Most Top-k cells with fewer than 256 instances
@@ -142,20 +148,23 @@ speedup of \pn{a.knap.l4pt.fp32.median}\x over the faster PyTorch variant of eac
 Figure~\ref{fig:heatmap} shows the speedup over the grid of Suite~A. It is largest for large batches with
 many items, although it is not monotonic in $n$, and the GPU is slower in two regions. The first is small
 batches of short instances. A single Knapsack instance with ten items takes \pn{ex.1.10.cpu.fp32}\,ms on
-the CPU and between \pn{ex.1.10.l3.fp32} and \pn{ex.1.10.l4.fp32}\,ms with L3 and L4, which run the same
-launch, and L4 is slower for \pn{a.knap.l4.fp32.b1.slow}\% of the single Knapsack instances in FP32. The
-fastest step of L4 in Suite~A takes \pn{a.l4.floor}\,ms. An L4 step without grid launches runs
-\pn{lat.stepkernels} kernels, and on this machine tiny kernels queued back to back from a stream take
-\pn{lat.kernel}\,\textmu s each on the device, so the kernels of a step alone account for about
-\pn{lat.stepus}\,\textmu s. Our CUDA event timings exclude the final synchronization with the host, which a
-training step also pays: one trivial PyTorch kernel followed by a synchronization takes
-\pn{lat.launchsync}\,\textmu s on the host clock. A problem that the CPU finishes in
-\pn{ex.1.10.cpu.fp32}\,ms cannot hide these costs, and steps this short are also the noisiest
-(Section~\ref{sec:setup}). The second region is Top-k. Its rows have only $k+1$ columns, 101 for
-$n=1000$, so an instance offers little parallelism. In FP32, L4 is slower for
+the CPU. L3 and L4 run the same launch for it and take \pn{ex.1.10.l3.fp32} and \pn{ex.1.10.l4.fp32}\,ms. L4
+is slower than the CPU in \pn{a.knap.l4.fp32.b1.slow}\% of the Knapsack cases with $B=1$ in FP32 and in
+\pn{a.knap.l4.fp64.b1.slow}\% in FP64. At the sizes of the original Knapsack experiments, $B=32$ and
+$n\le 100$, it is slower in \pn{a.knap.l4.fp32.orig.slow}\% of the FP32 cases, with a median speedup of
+\pn{a.knap.l4.fp32.orig.median}\x, and in \pn{a.knap.l4.fp64.orig.slow}\% of the FP64 cases. The fastest step of L4 in
+Suite~A takes \pn{a.l4.floor}\,ms, of which its \pn{lat.stepkernels} kernels alone account for
+\pn{lat.stepus}\,\textmu s, since tiny kernels queued back to back from a stream take
+\pn{lat.kernel}\,\textmu s each on this machine. CUDA events exclude the final synchronization with the
+host, which a training step also pays, and one trivial PyTorch kernel with a synchronization takes
+\pn{lat.launchsync}\,\textmu s on the host clock. Charging every GPU step this time minus
+that of one kernel, \pn{lat.syncus}\,\textmu s, lowers the median FP32 speedup in Suite~A from \pn{a.knap.l4.fp32.median}\x to
+\pn{lat.charged.knap}\x for the Knapsack and from \pn{a.topk.l4.fp32.median}\x to \pn{lat.charged.topk}\x
+for Top-k. Such small problems cannot hide these costs. The second region is Top-k. Its rows have only $k+1$ columns, 101 for
+$n=1000$, so an instance offers little parallelism. In FP32, L4 is slower than the CPU in
 \pn{a.topk.l4.fp32.b32.slow}\% of the Top-k cases at $B=32$ and has a median speedup of
-\pn{a.topk.l4.fp32.b256.median}\x at $B=256$. In FP64, L4 is slower than the CPU on
-\pn{a.topk.l4.fp64.slow}\% of the Top-k cases.
+\pn{a.topk.l4.fp32.b256.median}\x at $B=256$. In FP64, L4 is slower than the CPU in
+\pn{a.topk.l4.fp64.slow}\% of the Top-k cases, and in \pn{a.topk.l4.fp64.b4096.slow}\% even at $B=4096$.
 
 \subsection{Large Capacities}
 
@@ -163,9 +172,11 @@ $n=1000$, so an instance offers little parallelism. In FP32, L4 is slower for
   \centering
   \includegraphics[width=\textwidth]{capacity}
   \caption{Step time against the capacity for a single instance (Suite~B, Shannon), and the memory of a
-    step at $n=1000$ as estimated by the benchmark from the stored tables and a measured allowance per
-    implementation. The dotted line marks the device memory. PyTorch, PyTorch graph, L0 and L3 are
-    shown in FP32 only.}
+    step at $n=1000$ as estimated by the benchmark from the stored tables and a fixed allowance per
+    implementation, checked against measured peaks. The dotted line marks the device memory. Configurations whose estimate exceeded
+    \pn{method.memfrac}\% of the free memory, \pn{method.budget.gpu.min} to
+    \pn{method.budget.gpu.max}\,GiB on the GPU and \pn{method.budget.cpu.min} to
+    \pn{method.budget.cpu.max}\,GiB on the host, were not measured. PyTorch, PyTorch graph, L0 and L3 are shown in FP32 only.}
   \Description{Two log-log panels of step time against capacity for n equal to 100 and 1000, and one panel
     of estimated memory. The time of L0 and L3 grows linearly with the capacity. PyTorch is almost flat
     and slow, and PyTorch graph is almost flat several times below it. L4 changes little up to a capacity of about ten thousand and grows more slowly than linearly
@@ -174,46 +185,48 @@ $n=1000$, so an instance offers little parallelism. In FP32, L4 is slower for
 \end{figure*}
 
 Suite~B targets the regime in which one block per instance leaves most of the GPU idle: few instances
-with very wide rows.
-Figure~\ref{fig:capacity} shows the step time of a single instance. L0 and L3 grow linearly with the
-capacity because one block sweeps the whole row. PyTorch is almost flat but slow, and so is PyTorch
-graph at a lower level, which suggests that a fixed cost per row dominates both. L4 spreads a wide row over many blocks. Its time changes little up to a
-capacity of about $10^4$, where each row costs a barrier regardless of its width, and grows more slowly
-than linearly beyond. At $n=1000$ and $C=\pn{b.cmax}$, L3 takes \pn{b.big.l3.fp32}\,ms and L4
+with wide rows.
+Figure~\ref{fig:capacity} shows the step time of a single instance. The times of L0 and L3 grow linearly
+with the capacity because one block sweeps the whole row. PyTorch is almost flat but slow, and so is
+PyTorch graph at a lower level, which suggests that a fixed cost per row dominates both. L4 spreads a
+wide row over many blocks. Up to a capacity of about $10^4$ its time changes little, likely because every
+row costs a grid barrier regardless of its width, and beyond that it grows more slowly than linearly. At $n=1000$ and $C=\pn{b.cmax}$, L3 takes \pn{b.big.l3.fp32}\,ms and L4
 \pn{b.big.l4.fp32}\,ms in FP32, a speedup of \pn{b.big.l4l3.fp32}\x from multi-block execution alone and
 \pn{b.big.l4cpu.fp32}\x over the CPU. At this size, the memory limit excludes L0, both PyTorch variants
 and Numba-Opt in FP64. With two
-stored tables instead of five, L4 leaves \pn{b.notrun.l4}\% of the step configurations of Suite~B
-unmeasured, against \pn{b.notrun.l0}\% for L0 and \pn{b.notrun.pt}\% for PyTorch. Over the
+stored tables instead of five, L4 leaves \pn{b.notrun.l4}\% of the Suite~B cases unmeasured, against \pn{b.notrun.l0}\% for L0 and \pn{b.notrun.pt}\% for PyTorch. Over the
 whole of Suite~B, L3 has a median speedup of \pn{b.knap.l3.fp32.median}\x over the CPU in FP32, against
-\pn{b.knap.l4.fp32.median}\x for L4. Most of the gain on wide rows thus comes from multi-block
-execution, which is how the GPU scales to a single wide instance.
+\pn{b.knap.l4.fp32.median}\x for L4. Multi-block execution speeds up L3 by a larger median factor
+for one instance than for eight.
 
 \subsection{Contribution of Each Level}
+\label{sec:ablation}
 
 \begin{table*}[t]
-  \caption{Ablation: speedup of a training step of each level over L0 for seven shapes (Shannon). S6 has
-    rows too wide for shared memory, and S7 is a single instance with a wide row.}
+  \caption{Ablation: speedup of a training step of each level over L0 for seven shapes (Shannon). S6 and S7
+    have rows too wide for shared memory, and S7 is a single instance.}
   \label{tab:ablation}
   \small
   \input{generated/tab_ablation}
 \end{table*}
 
-Table~\ref{tab:ablation} attributes the speedup to the levels. On S1, L3 and L4 run the same launch, and
-their medians still differ by \pn{abl.s1.samelaunch}\%, so differences of this size are within the
-run-to-run variation. Keeping the rows in shared memory (L1) changes the step time by a factor of
-\pn{abl.l1.fp32.min} to \pn{abl.l1.fp32.max} in FP32, so removing the $V$ table alone does not change
-the step time. Fusion and recomputation (L2) speed up a step by \pn{abl.l2.fp32.min}\x to
+In Table~\ref{tab:ablation}, L3 and L4 run the same launches on S1, and
+their FP32 medians differ by \pn{abl.s1.samelaunch}\%, less than the \pn{abl.s1.spread}\% spread of their
+calls. In Suites A and B, L4 takes a median of \pn{l4l3.tiny.median} times
+as long as L3 with identical launches on steps of at most \pn{l4l3.tinyms}\,ms and \pn{l4l3.long.median}
+times from \pn{l4l3.longms}\,ms on, which we attribute to the extra host work of L4 per call. Keeping the
+rows in shared memory and dropping the $V$ table (L1) gives FP32 speedups over L0 of only
+\pn{abl.l1.fp32.min}\x to \pn{abl.l1.fp32.max}\x. Fusion and recomputation (L2) speed up a step by \pn{abl.l2.fp32.min}\x to
 \pn{abl.l2.fp32.max}\x over L0 in FP32 and reduce
 the measured peak memory of a step to \pn{abl.mem.l2.fp32.min} to \pn{abl.mem.l2.fp32.max} times that of
-L0. Tuned launches (L3) raise the FP32 speedup to at most \pn{abl.l3.fp32.max}\x. On S2 the tuner picks
-blocks of \pn{abl.s2.l3.threads} threads for the 688 columns of a row, where L2 uses
-\pn{abl.s2.l2.threads}, and on S4, whose rows have 11 columns, it picks warp groups. Multi-block
-execution (L4) leaves the shapes with at least 256 instances unchanged within noise. It helps the shapes
+L0. Tuned launches (L3) raise the largest FP32 speedup to \pn{abl.l3.fp32.max}\x. On S2 in FP32 the tuner picks
+blocks of \pn{abl.s2.l3.threads} threads for the layer and the VJP over the 688 columns of a row and
+\pn{abl.s2.l3.valuethreads} for the value sweep, where L2 uses \pn{abl.s2.l2.threads}, and on S4, whose
+rows have 11 columns, it picks warp groups. Multi-block execution (L4) leaves S2, S4 and S5
+nearly unchanged. It helps the shapes
 with few instances, S3 in FP64 and S6, and makes the single wide instance S7 \pn{abl.s7.l4l3.fp32}\x
-faster than L3 in FP32 and \pn{abl.s7.l4l3.fp64}\x in FP64. In FP64, L1 to L3
-change the step time only by factors between \pn{abl.l2.fp64.min} and \pn{abl.l3.fp64.max}, which the
-hardware counters help explain.
+faster than L3 in FP32 and \pn{abl.s7.l4l3.fp64}\x in FP64. In FP64, L1 to L3 give speedups of only
+\pn{abl.l2.fp64.min}\x to \pn{abl.l3.fp64.max}\x (Section~\ref{sec:counters}).
 
 \subsection{Hardware Counters}
 \label{sec:counters}
@@ -232,68 +245,67 @@ hardware counters help explain.
   \label{fig:profile}
 \end{figure*}
 
-We profiled one training step of every ablation shape, level and precision with Nsight Compute
-(version \pn{env.ncu}), using the launch configurations that the benchmark tuned. The profiler locks the
-clocks to their base frequency and flushes the caches between replays, so its kernel times are a median
-\pn{prof.ratio.median}\x those of the benchmark. We use the counters to explain the timings, not as
-timings.
+We profiled one training step of every ablation shape, level and precision with Nsight Compute, using
+the launch configurations that the benchmark tuned. The profiler locks the clocks to their base
+frequency and flushes the caches between replays, so its kernel times exceed those of the benchmark by
+a median factor of \pn{prof.ratio.median}. We use the counters only to explain the timings.
 
 The DRAM traffic follows the stored tables (Figure~\ref{fig:profile}, left). In FP32, L1 keeps \pn{prof.dram.l1.fp32.min} to
 \pn{prof.dram.l1.fp32.max} times the traffic of L0, while L2 cuts it to \pn{prof.dram.l2.fp32.min} to
 \pn{prof.dram.l2.fp32.max}. On S2, a step of L0 moves \pn{prof.1024.l0.gb}\,GB at
-\pn{prof.1024.l0.gbps}\,GB/s and L2 moves \pn{prof.1024.l2.gb}\,GB. L3 moves the same data but sustains
-\pn{prof.1024.l3.gbps}\,GB/s, or \pn{prof.1024.l3.dram}\% of the peak DRAM throughput against
-\pn{prof.1024.l2.dram}\% for L2, with the smaller blocks described above. Writes that are still in the
-72\,MB L2 cache when a kernel ends are not counted, so the traffic of small shapes is a lower bound.
+\pn{prof.1024.l0.gbps}\,GB/s and L2 moves \pn{prof.1024.l2.gb}\,GB at \pn{prof.1024.l2.gbps}\,GB/s. L3
+moves the same data as L2 at \pn{prof.1024.l3.gbps}\,GB/s, \pn{prof.1024.l3.dram}\% of the peak DRAM
+throughput, with the smaller blocks chosen by the tuner. The profiler flushes the caches before each
+kernel, so reads that the benchmark may serve from the 72\,MB L2 cache count as DRAM traffic, while writes
+still in that cache when a kernel ends do not.
 
 FP64 and FP32 steps hit different limits. For the shapes with at least 256
 instances, which fill all SMs, FP64 steps reach \pn{prof.fp64.sm.min}\% to \pn{prof.fp64.sm.max}\% of the
-peak SM throughput but at most \pn{prof.fp64.dram.max}\% of the DRAM throughput, and their FP64 pipe is
+peak SM throughput but at most \pn{prof.fp64.dram.max}\% of the DRAM throughput. Their FP64 pipe is
 busy in \pn{prof.fp64.pipe.min}\% to \pn{prof.fp64.pipe.max}\% of the active cycles of an SM. These steps
 are limited by FP64 arithmetic~\cite{williams2009roofline}, which the RTX~4090 executes at 1/64 of its
-FP32 rate. Saving memory traffic therefore helps them little. FP32 steps of these shapes reach only \pn{prof.fp32.sm.min}\% to
-\pn{prof.fp32.sm.max}\% of the SM throughput, keep the FMA pipe busy in at most
-\pn{prof.fp32.fma.max}\% of the active cycles and profit from the traffic savings. The FP64 pipe is idle
-(\pn{prof.fp32.pipe64.max}\%) in every FP32 configuration, so no FP32 kernel computes in double precision
-by accident.
+FP32 rate. Saving memory traffic helps them little. FP32 steps of these shapes reach only \pn{prof.fp32.sm.min}\% to
+\pn{prof.fp32.sm.max}\% of the SM throughput, keep the fused multiply-add (FMA) pipe busy in at most
+\pn{prof.fp32.fma.max}\% of the active cycles and profit from the traffic savings.
 
 Multi-block execution raises the utilization of the single wide instance S7. In FP32, L3 runs it in one
 block and
 reaches \pn{prof.b1.l3.sm}\% of the SM throughput and \pn{prof.b1.l3.gbps}\,GB/s. L4 runs it on
-\pn{abl.tiles.fp32} blocks and reaches \pn{prof.b1.l4.sm}\% and \pn{prof.b1.l4.gbps}\,GB/s, with an L2
+\pn{abl.tiles.fp32} blocks and reaches \pn{prof.b1.l4.sm}\% and \pn{prof.b1.l4.gbps}\,GB/s, with an L2-cache
 hit rate of \pn{prof.b1.l4.l2}\%.
 
 \subsection{Tuned and Fixed Launches}
 \label{sec:fixed}
 
-The tuning of L3 and L4 times several candidate launches before a shape is first used. Our measurements
-exclude this time, and we did not record it. A training loop whose shapes change would pay it repeatedly,
-so the layer uses by default a fixed rule that needs no timing and picks the same launch in every run. It takes warp groups for rows of at most 128 columns
-and one block per instance otherwise. L4 adds a grid launch for rows of at least \pn{rule.gridmin}
-columns, with one block of 1024 threads per \pn{rule.cols} columns, capped at the number of blocks that
-can be resident. The follow-up run measured L3 fixed and L4 fixed on the training steps of Suites A and
-B. Below \pn{heur.minms}\,ms, even identical launches differ between the two runs: for L4, the ratio of
-their times ranges from \pn{heur.l4.noise.p10} to \pn{heur.l4.noise.p90} between the 10th and 90th
-percentile. From \pn{heur.minms}\,ms on, identical launches agree to within \pn{heur.agree}\% at the
-same percentiles for both levels. We therefore compare only these longer steps,
-\pn{heur.l3.cases} cases for L3 and \pn{heur.l4.cases} for L4.
+Our measurements exclude the launch tuning of L3 and L4, and we did not record its time. A training
+loop whose shapes change would pay it repeatedly, so by default the layer uses a fixed rule that needs no
+timing and gives the same launch to all three kernel families in every run. It takes warp groups for rows
+of at most 128 columns and one block per instance otherwise. L4 adds a grid launch for rows of at least
+\pn{rule.gridmin} columns, with one block of 1024 threads per \pn{rule.cols} columns, capped so that the
+blocks of all instances can be resident and used only when at least two blocks per instance fit. The
+follow-up run measured L3 fixed and L4 fixed. Where the rule picks the tuned launches of all three
+families, the two runs execute the same kernels, yet for steps shorter than \pn{heur.minms}\,ms the
+10th and 90th percentiles of the ratio of their times are \pn{heur.l4.noise.p10} and
+\pn{heur.l4.noise.p90} for L4. From \pn{heur.minms}\,ms on they agree to within \pn{heur.agree}\% at the
+same percentiles for both levels. We therefore compare only steps of at least \pn{heur.minms}\,ms, \pn{heur.l3.cases} cases
+for L3 and \pn{heur.l4.cases} for L4.
 
-For L3 the rule picks the tuned launch in \pn{heur.l3.same}\% of these cases, and its step time is
+For L3 the rule picks the tuned launches in \pn{heur.l3.same}\% of these cases, and its step time is
 within 10\% of the tuned one in \pn{heur.l3.within}\%, with a median ratio of \pn{heur.l3.median}. L4
-loses more. Its median ratio is \pn{heur.l4.median} (\pn{heur.l4.fp32.median} in FP32 and
-\pn{heur.l4.fp64.median} in FP64), and the rule is at least 10\% slower in \pn{heur.l4.slower}\% of the
-cases. The largest losses occur for one or eight instances with wide FP64 rows. On the FP64 steps of Suite~B the
-median ratio is \pn{heur.l4.bfp64.median}, and the largest, \pn{heur.worst.ratio}\x, occurs for a single
-instance with $n=\pn{heur.worst.n}$ and $C=\pn{heur.worst.c}$, where the rule launches
+loses more. Its median ratio is \pn{heur.l4.median} over both precisions and \pn{heur.l4.fp64.median}
+over the FP64 cases alone, and the rule is at least 10\% slower in \pn{heur.l4.slower}\% of the cases. The
+largest losses occur for one or eight instances with wide FP64 rows. On the FP64 steps of Suite~B the
+median ratio is \pn{heur.l4.bfp64.median}. The largest ratio, \pn{heur.worst.ratio}, occurs for a single
+\pn{heur.worst.prec} instance with $n=\pn{heur.worst.n}$ and $C=\pn{heur.worst.c}$, where the rule launches
 \pn{heur.worst.fixed.blocks} blocks of \pn{heur.worst.fixed.threads} threads and the tuner
-\pn{heur.worst.tuned.blocks} blocks of \pn{heur.worst.tuned.threads} threads. Rows narrower than
-\pn{rule.gridmin} columns get no grid launch at all, although the tuner gives them one when the batch is
-small. With few blocks per row, each active SM is saturated by FP64 arithmetic. On S6 and S7, which
-L3 runs with one block per instance, the FP64 pipe of the active SMs is busy in at least
-\pn{prof.s67.l3.fp64pipe.min}\% of their active cycles, while the whole GPU reaches only
-\pn{prof.s6.l3.sm}\% (S6) and \pn{prof.s7.l3.sm}\% (S7) of its peak SM throughput. An FP64 step then
-depends mostly on how many SMs work on a row, which the fixed rule keeps small. With the fixed rule, the median speedup of L4 over the CPU in Suite~B falls from \pn{b.knap.l4.fp32.median}\x
-to \pn{b.knap.l4h.fp32.median}\x in FP32 and from \pn{b.knap.l4.fp64.median}\x to
+\pn{heur.worst.tuned.blocks} blocks of \pn{heur.worst.tuned.threads}. Rows narrower than
+\pn{rule.gridmin} columns get no grid launch, although the tuner gives them one when the batch is small.
+With one block per instance, as in L3 on S6 and S7, the FP64 pipe of the active SMs is busy in about
+\pn{prof.s67.l3.fp64pipe.min}\% of their cycles, while the GPU reaches only \pn{prof.s6.l3.sm}\% (S6) and
+\pn{prof.s7.l3.sm}\% (S7) of its peak SM throughput, so an FP64 step depends mostly on how many SMs work
+on a row. With the fixed rule, the
+median speedup of L4 over the CPU in Suite~B falls from \pn{b.knap.l4.fp32.median}\x to
+\pn{b.knap.l4h.fp32.median}\x in FP32 and from \pn{b.knap.l4.fp64.median}\x to
 \pn{b.knap.l4h.fp64.median}\x in FP64.
 
 \subsection{CPU Baselines}
@@ -303,36 +315,38 @@ to \pn{b.knap.l4h.fp32.median}\x in FP32 and from \pn{b.knap.l4.fp64.median}\x t
   \centering
   \includegraphics[width=\columnwidth]{cpu_scaling}
   \caption{Scaling of the CPU baselines for one training step in FP64. Top: speedup over one thread
-    (log scale). Bottom: weak-scaling efficiency of Numba-Opt with 32 instances per thread. The dashed
-    vertical line marks the number of performance cores.}
-  \Description{Numba-Opt reaches about four times at eight threads and then flattens, and for a single
+    (log scale) for $B=256$, $n=100$, $C=275$ and for $B=1$, $n=1000$, $C=100\,000$. Bottom:
+    weak-scaling efficiency of Numba-Opt with 32 instances ($n=100$, $C=275$) per thread. The dashed vertical line marks the
+    number of performance cores.}
+  \Description{Numba-Opt reaches a speedup of \pn{cpu.strong.sp.p} at \pn{env.pcores} threads and then flattens, and for a single
     instance with a large capacity it slows down at \pn{env.threads} threads. The official code becomes slower with more
     threads. The weak-scaling efficiency drops from one to \pn{cpu.weak.top}.}
   \label{fig:cpu}
 \end{figure}
 
-Figure~\ref{fig:cpu} shows why we tuned a CPU baseline instead of using the official code. The official
-code slows down with more threads. For $B=256$ and $n=100$, \pn{env.threads} threads take
-\pn{cpu.ref.slowdown}\x as long as one thread, and even with one thread it is \pn{cpu.ref.over.opt}\x
-slower than Numba-Opt, which we attribute to its comparison of regularizer names in the innermost loop. Numba-Opt scales to
+Figure~\ref{fig:cpu} shows why we tuned a CPU baseline: the official code slows down with more
+threads. For $B=256$ and $n=100$ it takes \pn{cpu.ref.slowdown}\x as long with
+\pn{env.threads} threads as with one, and with one thread it takes \pn{cpu.ref.over.opt}\x as long as
+Numba-Opt, which we attribute to its comparison of regularizer names in the innermost loop. Numba-Opt scales to
 \pn{cpu.strong.sp.p}\x at \pn{env.pcores} threads, the number of performance cores of this hybrid CPU,
 and gains nothing beyond. Its weak-scaling efficiency with 32 instances per thread falls to
 \pn{cpu.weak.top} at \pn{env.threads} threads. For a single instance with a large capacity, where it
 parallelizes over the columns of a row, \pn{cpu.large.bestthreads} threads are fastest and
-\pn{env.threads} threads take \pn{cpu.large.toppenalty}\x as long. Over the cases of Suites A and B in
-FP64, all \pn{env.threads} threads are fastest in \pn{cpu.win.fp64.t20}\% of the cases, an intermediate
-count in \pn{cpu.win.fp64.mid}\% and one thread in \pn{cpu.win.fp64.t1}\%, and the run with all threads
-takes a median of \pn{cpu.topgap.fp64.median} and at most \pn{cpu.topgap.fp64.max} times as long as the
-fastest one. CPU times also vary between measurements. The scaling suite repeats
+\pn{env.threads} threads take \pn{cpu.large.toppenalty}\x as long. Over the FP64 cases of Suites A and
+B, all \pn{env.threads} threads are fastest in \pn{cpu.win.fp64.t20}\% of the cases, an intermediate count
+in \pn{cpu.win.fp64.mid}\% and one thread in \pn{cpu.win.fp64.t1}\%. Using all threads instead of the
+best count costs a factor of \pn{cpu.topgap.fp64.median} in the median case and up to
+\pn{cpu.topgap.fp64.max}. CPU times also vary between measurements. The scaling suite repeats
 \pn{cpu.repeat.pairs} configurations of Suites A and B, within the same run or a day apart, and the two
 measurements of a configuration differ by up to \pn{cpu.repeat.max}\%. Thread counts whose times differ
-by less than this cannot be ranked reliably.
+by less than this cannot be ranked reliably, and in \pn{cpu.win.fp64.close}\% of the FP64 cases the
+second fastest count is that close to the fastest.
 
 \subsection{Accuracy}
 
 \begin{table}[t]
   \caption{Largest absolute error of L4 against Numba-Opt in FP64, over all configurations for which the
-    reference was computed (it is skipped above $5\times10^8$ cells). The FP32 rows compare FP32 results
+    FP64 reference was computed (it is skipped above $5\times10^8$ cells or the memory limit). The FP32 rows compare FP32 results
     with the same FP64 reference.}
   \label{tab:accuracy}
   \small
@@ -341,14 +355,31 @@ by less than this cannot be ranked reliably.
 
 Table~\ref{tab:accuracy} reports the error of L4 against Numba-Opt in FP64, which itself matches the
 official code to \pn{acc.official}. In FP64, values and layer outputs agree to within
-\pn{acc.fp64.valuey.max} for all regularizers, and the Shannon VJP to \pn{acc.shannon.fp64.vjp}. The Gini VJP differs by up to
-\pn{acc.gini.fp64.vjp} in FP64, and PyTorch in FP64 differs from the CPU by a similar \pn{acc.gini.pt}. We
-attribute this to exact ties in the integer inputs. Since item values are integers, the two options of
-$\maxo$ can be exactly equal, and with the Gini regularizer the VJP is discontinuous at such ties. In one
-random perturbation of $\theta$ by about \pn{tie.eps}, the VJP of the CPU reference itself changes by
-more than $10^{-6}$ in \pn{tie.gini.share}\% of the instances and by up to \pn{tie.gini.vjp}
-($B=\pn{tie.batch}$, $n=\pn{tie.n}$),
-while the layer output moves by only \pn{tie.gini.y}. Any change of rounding, such as the fused
-multiply-add of the GPU, can land on either side of a tie, which also explains the large FP32 Gini VJP
-error. The same perturbation moves the Tsallis VJP by \pn{tie.tsallis.vjp}, the same order as its FP64 error
-in the table, and the Shannon VJP by \pn{tie.shannon.vjp}.
+\pn{acc.fp64.valuey.max} for all regularizers, and the Shannon VJP to \pn{acc.shannon.fp64.vjp}. The
+Gini VJP differs by up to \pn{acc.gini.fp64.vjp} in FP64 and by more than $10^{-6}$ in
+\pn{acc.gini.share}\% of the FP64 cases. The FP64 Gini VJP of PyTorch differs by a similar \pn{acc.gini.pt}.
+
+We attribute these differences to the saturation of $Q$ under the Gini regularizer. For cell $(i,c)$, let
+$\delta=V[i-1,c]-\theta_i-V[i-1,c-w_i]$ be the advantage of skipping item $i$ over taking it. The Gini
+regularizer gives $Q[i,c]=\min(\max((\gamma-\delta)/(2\gamma),0),1)$, which reaches 0 or 1 at
+$|\delta|=\gamma$. There its derivative with respect to $\theta_i$ jumps from $1/(2\gamma)$ to 0, so the
+VJP is discontinuous. Equal options ($\delta=0$) give $Q[i,c]=1/2$, inside the smooth range. Since item
+values are integers and $\gamma=5$, $\delta$ often equals $\pm\gamma$ up to rounding. We perturbed
+$\theta$ of one Knapsack batch ($B=\pn{tie.batch}$, $n=\pn{tie.n}$) by random noise of about
+\pn{tie.eps}. The Gini VJP of Numba-Opt in FP64 then changes by more than $10^{-6}$ in
+\pn{tie.gini.share}\% of the instances and by up to \pn{tie.gini.vjp}, while the layer output moves by
+only \pn{tie.gini.y}. A live cell, one with nonzero marginal probability $E$, lies at $|\delta|=\gamma$ in
+\pn{tie.gini.edgeshare}\% of the instances and in \pn{tie.gini.movededge}\% of those whose VJP changes.
+With $\gamma=5+2^{-10}$, so that $\pm\gamma$ is not an integer, \pn{tie.ginishift.edgeshare}\% of the
+instances have a live cell at the boundary and \pn{tie.ginishift.zeroshare}\% still have one at
+$\delta=0$, but the same perturbation moves the VJP by at most \pn{tie.ginishift.vjp}. Any change in
+rounding, such as an FMA on the GPU, can move $\delta$ across such a boundary. This is consistent with
+the large FP32 Gini VJP error, although we did not rerun the GPU with the shifted temperature. The
+1.5-Tsallis $Q$ saturates at $|\delta|=2\gamma$, and \pn{tie.tsallis.edgeshare}\% of the instances have a
+live cell there, almost all at $\delta=-2\gamma$, where $Q$ rounds to exactly 1. At $\delta=2\gamma$, where
+only \pn{tie.tsallis.uppershare}\% have one, the derivative goes to 0 continuously, as $\sqrt{Q[i,c]}$, but
+the formula for $Q$ suffers cancellation in FP64. A cell on this boundary up to rounding gets $Q[i,c]=0$ or $2^{-54}$
+depending on its last bit, so the computed derivative jumps between 0 and about $1.5\times10^{-9}$. This
+rounding sets the Tsallis VJP change under the same perturbation, \pn{tie.tsallis.vjp}, which is of the
+same order as its FP64 error in the table. The Shannon $Q$ never saturates, and its VJP moves by only
+\pn{tie.shannon.vjp}.
