@@ -24,11 +24,12 @@ exactly $k$ items are chosen.
 
 \subsection{The Four Algorithms}
 
-Four algorithms sweep over the rows of the table. Algorithm~1
+Four algorithms of~\cite{vivierardisson2026knapsack} sweep over the rows of the table. Algorithm~1
 (\emph{value}) is a forward sweep over $i=1,\dots,n$ that evaluates~\eqref{eq:recursion} and stores $Q$
 for the later sweeps. Algorithm~2 (\emph{layer}) is a backward sweep over $i=n,\dots,1$ that propagates
-the marginal probability $E[i,c]$ that the smoothed solution passes through state $(i,c)$ and
-accumulates $y_i=\sum_c E[i,c]\,Q[i,c]$. Algorithm~3 (\emph{sampling}) draws exact subsets from the
+the marginal probability $E[i,c]$ that a subset drawn from the distribution defined by $Q$ passes
+through state $(i,c)$ and
+accumulates $y_i=\sum_c E[i,c]\,Q[i,c]$. Algorithm~3 (\emph{sampling}) draws subsets exactly from the
 distribution defined by $Q$, one item at a time from $i=n$ down to 1. Algorithm~4 (\emph{VJP}) computes
 $z^\top\nabla_\theta y$ for a cotangent $z$, the gradient of $\langle y,z\rangle$ with respect
 to $\theta$. Since $y=\nabla_\theta V[n,C]$, the inner product $\langle y,z\rangle$ is the directional
@@ -46,26 +47,26 @@ of $B$ instances.
   \begin{tikzpicture}[
       cell/.style={draw=black!45, minimum width=4.6mm, minimum height=4.6mm, inner sep=0pt},
       dep/.style={-{Stealth[length=1.6mm]}, thick, black!80},
-      font=\footnotesize]
+      font=\fontfamily{ptm}\selectfont\footnotesize]
     \foreach \c in {0,...,11} {
       \node[cell] (a\c) at (\c*0.46, 0) {};
       \node[cell] (b\c) at (\c*0.46, -0.62) {};
     }
-    \node[anchor=east] at ($(a0.west)+(-0.05,0)$) {$i-1$};
-    \node[anchor=east] at ($(b0.west)+(-0.05,0)$) {$i$};
+    \node[anchor=east] at ($(a0.west)+(-0.05,0)$) {\textit{i}\,\textminus\,1};
+    \node[anchor=east] at ($(b0.west)+(-0.05,0)$) {\textit{i}};
     \node[cell, fill=black!12] at (a9) {};
     \node[cell, fill=black!12] at (a5) {};
     \node[cell, fill=black!35] at (b9) {};
     \draw[dep] (a9.south) -- (b9.north);
     \draw[dep] (a5.south east) -- (b9.north west);
-    \node[anchor=south, font=\footnotesize] at (a5.north) {$c-w_i$};
-    \node[anchor=south, font=\footnotesize] at (a9.north) {$c$};
+    \node[anchor=south] at (a5.north) {\textit{c}\,\textminus\,\textit{w}\kern0.04em\raisebox{-0.45ex}{\textit{i}}};
+    \node[anchor=south] at (a9.north) {\textit{c}};
     \draw[decorate, decoration={brace, mirror, amplitude=3pt}, black!70]
       ($(b0.south west)+(0,-0.06)$) -- ($(b5.south east)+(0,-0.06)$)
-      node[midway, below=3pt, font=\footnotesize] {block 1};
+      node[midway, below=3pt] {block 1};
     \draw[decorate, decoration={brace, mirror, amplitude=3pt}, black!70]
       ($(b6.south west)+(0,-0.06)$) -- ($(b11.south east)+(0,-0.06)$)
-      node[midway, below=3pt, font=\footnotesize] {block 2};
+      node[midway, below=3pt] {block 2};
   \end{tikzpicture}
   \caption{Dependencies of the recursion~\eqref{eq:recursion}. Cell $(i,c)$ reads row $i-1$ at columns
     $c$ and $c-w_i$, so all cells of a row are independent and rows are sequential. L0 to L3 sweep a row
@@ -82,10 +83,9 @@ Equation~\eqref{eq:recursion} defines a wavefront along the rows~\cite{muraoka19
 $(i,c)$ depends only on row $i-1$ (Figure~\ref{fig:dependency}). Every sweep is therefore a sequence of
 $n$ dependent row updates, each parallel over the $C+1$ columns of a row and over the $B$ independent
 instances. The backward sweeps read row $i+1$ at columns $c$ and $c+w_{i+1}$ and have the same
-structure in reverse. The total work of a step is $O(BnC)$, with $O(n)$ row updates in sequence. Two properties
-shape the GPU design. First, the per-row parallelism $B(C+1)$ ranges in
-our benchmarks over almost seven orders of magnitude, from a single Top-k instance with two columns
-($C=k=1$) to eight instances with a capacity of one million. Second, the sweeps read and write whole
-tables, so in FP32 memory traffic is a large part of their cost for large batches unless the tables are
+structure in reverse. The total work of a step is $O(BnC)$, with $O(n)$ row updates in sequence. The per-row parallelism $B(C+1)$ ranges over
+the measured configurations by almost seven orders of magnitude, from a single Top-k instance with two columns
+($C=k=1$) to eight instances with a capacity of one million. The sweeps also read and write whole
+tables, so in FP32, memory traffic is a large part of their cost for large batches unless the tables are
 avoided. On a GPU with little FP64 throughput, FP64 steps are limited
 by arithmetic instead (Section~\ref{sec:counters}).

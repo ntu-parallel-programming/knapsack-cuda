@@ -48,13 +48,17 @@
 \expandafter\def\csname pn@a.knap.l4.fp32.b32.slow\endcsname{29}% a.knap step cuda_v3 float32 B=32: % slower
 \expandafter\def\csname pn@a.knap.l4.fp32.b4096.median\endcsname{87}% a.knap step cuda_v3 float32 B=4096: median speedup
 \expandafter\def\csname pn@a.knap.l4.fp32.b4096.slow\endcsname{0}% a.knap step cuda_v3 float32 B=4096: % slower
-\expandafter\def\csname pn@a.knap.l4.fp32.bigmax\endcsname{98}% suite a knapsack cuda_v3 FP32: largest per-batch median speedup for B >= 256
-\expandafter\def\csname pn@a.knap.l4.fp32.bigmin\endcsname{78}% suite a knapsack cuda_v3 FP32: smallest per-batch median speedup for B >= 256
+\expandafter\def\csname pn@a.knap.l4.fp32.big.cases\endcsname{27}% suite a knapsack cuda_v3 FP32, B >= 256 and n >= 100: cases
+\expandafter\def\csname pn@a.knap.l4.fp32.big.max\endcsname{137}% suite a knapsack cuda_v3 FP32, B >= 256 and n >= 100: largest speedup
+\expandafter\def\csname pn@a.knap.l4.fp32.big.median\endcsname{106}% suite a knapsack cuda_v3 FP32, B >= 256 and n >= 100: median speedup
+\expandafter\def\csname pn@a.knap.l4.fp32.big.min\endcsname{64}% suite a knapsack cuda_v3 FP32, B >= 256 and n >= 100: smallest speedup
 \expandafter\def\csname pn@a.knap.l4.fp32.cases\endcsname{96}% a.knap cuda_v3 float32 cases
 \expandafter\def\csname pn@a.knap.l4.fp32.longmedian\endcsname{91}% same: median speedup of the steps of at least 1 ms
 \expandafter\def\csname pn@a.knap.l4.fp32.max\endcsname{137}% a.knap step cuda_v3 float32 over the fastest numba_opt run of at least float32 precision, max of 96 cases
 \expandafter\def\csname pn@a.knap.l4.fp32.median\endcsname{22}% a.knap step cuda_v3 float32 over the fastest numba_opt run of at least float32 precision, median of 96 cases
 \expandafter\def\csname pn@a.knap.l4.fp32.min\endcsname{0.15}% a.knap step cuda_v3 float32 over the fastest numba_opt run of at least float32 precision, min of 96 cases
+\expandafter\def\csname pn@a.knap.l4.fp32.orig.median\endcsname{0.99}% suite a knapsack cuda_v3 float32, B = 32 and n <= 100 (the original experiments): median speedup
+\expandafter\def\csname pn@a.knap.l4.fp32.orig.slow\endcsname{50}% suite a knapsack cuda_v3 float32, B = 32 and n <= 100 (the original experiments): % slower than the CPU
 \expandafter\def\csname pn@a.knap.l4.fp32.shortmedian\endcsname{4.1}% same: median speedup of the steps under 1 ms
 \expandafter\def\csname pn@a.knap.l4.fp32.shortshare\endcsname{66}% suite a knapsack cuda_v3 FP32: % of steps under 1 ms
 \expandafter\def\csname pn@a.knap.l4.fp32.slow\endcsname{17}% a.knap step cuda_v3 float32: % of cases slower than the fastest numba_opt run of at least float32 precision
@@ -72,6 +76,8 @@
 \expandafter\def\csname pn@a.knap.l4.fp64.max\endcsname{48}% a.knap step cuda_v3 float64 over the fastest numba_opt run of at least float64 precision, max of 87 cases
 \expandafter\def\csname pn@a.knap.l4.fp64.median\endcsname{4.8}% a.knap step cuda_v3 float64 over the fastest numba_opt run of at least float64 precision, median of 87 cases
 \expandafter\def\csname pn@a.knap.l4.fp64.min\endcsname{0.12}% a.knap step cuda_v3 float64 over the fastest numba_opt run of at least float64 precision, min of 87 cases
+\expandafter\def\csname pn@a.knap.l4.fp64.orig.median\endcsname{0.69}% suite a knapsack cuda_v3 float64, B = 32 and n <= 100 (the original experiments): median speedup
+\expandafter\def\csname pn@a.knap.l4.fp64.orig.slow\endcsname{67}% suite a knapsack cuda_v3 float64, B = 32 and n <= 100 (the original experiments): % slower than the CPU
 \expandafter\def\csname pn@a.knap.l4.fp64.slow\endcsname{31}% a.knap step cuda_v3 float64: % of cases slower than the fastest numba_opt run of at least float64 precision
 \expandafter\def\csname pn@a.knap.l4h.fp32.cases\endcsname{96}% a.knap cuda_v3_heuristic float32 cases
 \expandafter\def\csname pn@a.knap.l4h.fp32.max\endcsname{134}% a.knap step cuda_v3_heuristic float32 over the fastest numba_opt run of at least float32 precision, max of 96 cases
@@ -83,6 +89,7 @@
 \expandafter\def\csname pn@a.knap.l4h.fp64.median\endcsname{4.5}% a.knap step cuda_v3_heuristic float64 over the fastest numba_opt run of at least float64 precision, median of 87 cases
 \expandafter\def\csname pn@a.knap.l4h.fp64.min\endcsname{0.082}% a.knap step cuda_v3_heuristic float64 over the fastest numba_opt run of at least float64 precision, min of 87 cases
 \expandafter\def\csname pn@a.knap.l4h.fp64.slow\endcsname{36}% a.knap step cuda_v3_heuristic float64: % of cases slower than the fastest numba_opt run of at least float64 precision
+\expandafter\def\csname pn@a.knap.l4l3.fp32.median\endcsname{1.0}% suite a knapsack FP32: median over 96 cases of the cuda_v3 / cuda_v2 step time
 \expandafter\def\csname pn@a.knap.l4pt.fp32.max\endcsname{110}% a.knap step cuda_v3 over the faster of torch_naive and torch_graph float32, max of 96 cases
 \expandafter\def\csname pn@a.knap.l4pt.fp32.median\endcsname{39}% a.knap step cuda_v3 over the faster of torch_naive and torch_graph float32, median of 96 cases
 \expandafter\def\csname pn@a.knap.l4pt.fp32.min\endcsname{9.8}% a.knap step cuda_v3 over the faster of torch_naive and torch_graph float32, min of 96 cases
@@ -256,6 +263,7 @@
 \expandafter\def\csname pn@abl.mem.l2.fp64.max\endcsname{0.45}% ablation peak memory cuda_v2_fused/cuda_v1 float64, max
 \expandafter\def\csname pn@abl.mem.l2.fp64.min\endcsname{0.40}% ablation peak memory cuda_v2_fused/cuda_v1 float64, min
 \expandafter\def\csname pn@abl.s1.samelaunch\endcsname{10}% S1 FP32: % difference of the L3 and L4 medians, which run the same launch
+\expandafter\def\csname pn@abl.s1.spread\endcsname{17}% S1 FP32: smaller (p90 - p10) / median of the L3 and L4 calls, %
 \expandafter\def\csname pn@abl.s2.l2.threads\endcsname{1024}% S2 FP32 cuda_v2_fused: threads per group of the VJP launch (block1024)
 \expandafter\def\csname pn@abl.s2.l3.threads\endcsname{128}% S2 FP32 cuda_v2: threads per group of the VJP launch (block128)
 \expandafter\def\csname pn@abl.s2.l3.valuethreads\endcsname{256}% S2 FP32 cuda_v2: threads per group of the value launch (block256)
@@ -436,12 +444,14 @@
 \expandafter\def\csname pn@cpu.topgap.fp64.median\endcsname{1.1}% Numba-Opt float64: median all-thread time over best time
 \expandafter\def\csname pn@cpu.weak.top\endcsname{0.16}% weak-scaling efficiency at all threads
 \expandafter\def\csname pn@cpu.win.fp32.cases\endcsname{279}% Numba-Opt float32: cases with every thread count measured
+\expandafter\def\csname pn@cpu.win.fp32.close\endcsname{68}% Numba-Opt fp32: % of cases whose second-fastest thread count is within cpu.repeat.max of the fastest
 \expandafter\def\csname pn@cpu.win.fp32.mid\endcsname{41}% Numba-Opt float32: % of cases where an intermediate thread count is fastest
 \expandafter\def\csname pn@cpu.win.fp32.t1\endcsname{11}% Numba-Opt float32: % of cases where 1 threads are fastest
 \expandafter\def\csname pn@cpu.win.fp32.t12\endcsname{17}% Numba-Opt float32: % of cases where 12 threads are fastest
 \expandafter\def\csname pn@cpu.win.fp32.t20\endcsname{48}% Numba-Opt float32: % of cases where 20 threads are fastest
 \expandafter\def\csname pn@cpu.win.fp32.t8\endcsname{24}% Numba-Opt float32: % of cases where 8 threads are fastest
 \expandafter\def\csname pn@cpu.win.fp64.cases\endcsname{261}% Numba-Opt float64: cases with every thread count measured
+\expandafter\def\csname pn@cpu.win.fp64.close\endcsname{72}% Numba-Opt fp64: % of cases whose second-fastest thread count is within cpu.repeat.max of the fastest
 \expandafter\def\csname pn@cpu.win.fp64.mid\endcsname{61}% Numba-Opt float64: % of cases where an intermediate thread count is fastest
 \expandafter\def\csname pn@cpu.win.fp64.t1\endcsname{13}% Numba-Opt float64: % of cases where 1 threads are fastest
 \expandafter\def\csname pn@cpu.win.fp64.t12\endcsname{29}% Numba-Opt float64: % of cases where 12 threads are fastest
@@ -547,7 +557,7 @@
 \expandafter\def\csname pn@heur.agree\endcsname{1}% L3 and L4, long cases with the same launch: largest distance from 1 of the 10th or 90th percentile of fixed/tuned, % (at least 1)
 \expandafter\def\csname pn@heur.l3.bfp64.median\endcsname{1.0}% cuda_v2: median fixed/tuned on the long suite b FP64 cases
 \expandafter\def\csname pn@heur.l3.cases\endcsname{306}% cuda_v2: cases with a tuned step of at least 1.0 ms
-\expandafter\def\csname pn@heur.l3.diffslower\endcsname{39}% cuda_v2: % of the long cases with a different launch where the fixed rule is at least 10% slower
+\expandafter\def\csname pn@heur.l3.diffslower\endcsname{41}% cuda_v2: % of the long cases with other launches where the fixed rule is at least 10% slower
 \expandafter\def\csname pn@heur.l3.fp32.median\endcsname{1.0}% cuda_v2 float32: median fixed/tuned
 \expandafter\def\csname pn@heur.l3.fp64.median\endcsname{1.0}% cuda_v2 float64: median fixed/tuned
 \expandafter\def\csname pn@heur.l3.max\endcsname{3.4}% cuda_v2: largest fixed/tuned
@@ -555,12 +565,12 @@
 \expandafter\def\csname pn@heur.l3.noise.p10\endcsname{0.73}% cuda_v2: shorter steps with the same launches, 10th percentile of the ratio
 \expandafter\def\csname pn@heur.l3.noise.p90\endcsname{1.4}% cuda_v2: same, 90th percentile
 \expandafter\def\csname pn@heur.l3.p90\endcsname{1.6}% cuda_v2: 90th percentile of fixed/tuned
-\expandafter\def\csname pn@heur.l3.same\endcsname{25}% cuda_v2: % of those cases where the fixed rule picks the tuned launch
+\expandafter\def\csname pn@heur.l3.same\endcsname{29}% cuda_v2: % of those cases where the fixed rule picks the tuned launches of all three families
 \expandafter\def\csname pn@heur.l3.slower\endcsname{29}% cuda_v2: % of those cases at least 10% slower
 \expandafter\def\csname pn@heur.l3.within\endcsname{71}% cuda_v2: % of those cases within 10%
 \expandafter\def\csname pn@heur.l4.bfp64.median\endcsname{2.8}% cuda_v3: median fixed/tuned on the long suite b FP64 cases
 \expandafter\def\csname pn@heur.l4.cases\endcsname{288}% cuda_v3: cases with a tuned step of at least 1.0 ms
-\expandafter\def\csname pn@heur.l4.diffslower\endcsname{73}% cuda_v3: % of the long cases with a different launch where the fixed rule is at least 10% slower
+\expandafter\def\csname pn@heur.l4.diffslower\endcsname{73}% cuda_v3: % of the long cases with other launches where the fixed rule is at least 10% slower
 \expandafter\def\csname pn@heur.l4.fp32.median\endcsname{1.2}% cuda_v3 float32: median fixed/tuned
 \expandafter\def\csname pn@heur.l4.fp64.median\endcsname{1.4}% cuda_v3 float64: median fixed/tuned
 \expandafter\def\csname pn@heur.l4.max\endcsname{10}% cuda_v3: largest fixed/tuned
@@ -568,7 +578,7 @@
 \expandafter\def\csname pn@heur.l4.noise.p10\endcsname{0.75}% cuda_v3: shorter steps with the same launches, 10th percentile of the ratio
 \expandafter\def\csname pn@heur.l4.noise.p90\endcsname{1.4}% cuda_v3: same, 90th percentile
 \expandafter\def\csname pn@heur.l4.p90\endcsname{3.6}% cuda_v3: 90th percentile of fixed/tuned
-\expandafter\def\csname pn@heur.l4.same\endcsname{15}% cuda_v3: % of those cases where the fixed rule picks the tuned launch
+\expandafter\def\csname pn@heur.l4.same\endcsname{15}% cuda_v3: % of those cases where the fixed rule picks the tuned launches of all three families
 \expandafter\def\csname pn@heur.l4.slower\endcsname{62}% cuda_v3: % of those cases at least 10% slower
 \expandafter\def\csname pn@heur.l4.within\endcsname{38}% cuda_v3: % of those cases within 10%
 \expandafter\def\csname pn@heur.minms\endcsname{1}% smallest tuned step time (ms) in the fixed-rule comparison
@@ -598,8 +608,10 @@
 \expandafter\def\csname pn@lat.stepus\endcsname{25.3}% those kernels queued from a stream, microseconds (kernels x latency.json kernel_us)
 \expandafter\def\csname pn@lat.sync\endcsname{1.82}% latency.json sync_us
 \expandafter\def\csname pn@lat.syncus\endcsname{20.6}% launch_sync_us - kernel_us: host synchronization per step (us)
-\expandafter\def\csname pn@method.budget.max\endcsname{21}% largest memory budget (GiB) in those reasons
-\expandafter\def\csname pn@method.budget.min\endcsname{17}% smallest memory budget (GiB) in the reasons of unmeasured rows
+\expandafter\def\csname pn@method.budget.cpu.max\endcsname{21}% largest memory budget (GiB) of unmeasured cpu rows
+\expandafter\def\csname pn@method.budget.cpu.min\endcsname{20}% smallest memory budget (GiB) in the reasons of unmeasured cpu rows
+\expandafter\def\csname pn@method.budget.gpu.max\endcsname{18}% largest memory budget (GiB) of unmeasured cuda rows
+\expandafter\def\csname pn@method.budget.gpu.min\endcsname{17}% smallest memory budget (GiB) in the reasons of unmeasured cuda rows
 \expandafter\def\csname pn@method.maxcall\endcsname{60}% env.json cli_args.max_call_seconds
 \expandafter\def\csname pn@method.memfrac\endcsname{80}% env.json cli_args.mem_fraction (%)
 \expandafter\def\csname pn@method.mintotal\endcsname{0.5}% env.json cli_args.min_total_seconds
@@ -654,11 +666,13 @@
 \expandafter\def\csname pn@tie.gini.edgeshare\endcsname{68}% gini: % of instances with a live cell (E > 0) at the saturation boundary, up to rounding
 \expandafter\def\csname pn@tie.gini.movededge\endcsname{100}% gini: % of the instances whose VJP moves that have a live cell at the saturation boundary
 \expandafter\def\csname pn@tie.gini.share\endcsname{39}% gini: % of instances whose VJP moves > 1e-6
+\expandafter\def\csname pn@tie.gini.uppershare\endcsname{28}% gini: % of instances with a live cell at delta = +boundary (q -> 0 side)
 \expandafter\def\csname pn@tie.gini.vjp\endcsname{$4.2\times10^{-1}$}% gini: largest VJP change
 \expandafter\def\csname pn@tie.gini.y\endcsname{$8.9\times10^{-13}$}% gini: largest change of y
 \expandafter\def\csname pn@tie.gini.zeroshare\endcsname{61}% gini: % of instances with a live cell at delta = 0, up to rounding
 \expandafter\def\csname pn@tie.ginishift.edgeshare\endcsname{0}% ginishift: % of instances with a live cell (E > 0) at the saturation boundary, up to rounding
 \expandafter\def\csname pn@tie.ginishift.share\endcsname{0}% ginishift: % of instances whose VJP moves > 1e-6
+\expandafter\def\csname pn@tie.ginishift.uppershare\endcsname{0}% ginishift: % of instances with a live cell at delta = +boundary (q -> 0 side)
 \expandafter\def\csname pn@tie.ginishift.vjp\endcsname{$3.5\times10^{-13}$}% ginishift: largest VJP change
 \expandafter\def\csname pn@tie.ginishift.y\endcsname{$8.8\times10^{-13}$}% ginishift: largest change of y
 \expandafter\def\csname pn@tie.ginishift.zeroshare\endcsname{56}% ginishift: % of instances with a live cell at delta = 0, up to rounding
@@ -668,6 +682,7 @@
 \expandafter\def\csname pn@tie.shannon.y\endcsname{$2.1\times10^{-13}$}% shannon: largest change of y
 \expandafter\def\csname pn@tie.tsallis.edgeshare\endcsname{91}% tsallis: % of instances with a live cell (E > 0) at the saturation boundary, up to rounding
 \expandafter\def\csname pn@tie.tsallis.share\endcsname{0}% tsallis: % of instances whose VJP moves > 1e-6
+\expandafter\def\csname pn@tie.tsallis.uppershare\endcsname{2}% tsallis: % of instances with a live cell at delta = +boundary (q -> 0 side)
 \expandafter\def\csname pn@tie.tsallis.vjp\endcsname{$2.1\times10^{-9}$}% tsallis: largest VJP change
 \expandafter\def\csname pn@tie.tsallis.y\endcsname{$3.6\times10^{-13}$}% tsallis: largest change of y
 \expandafter\def\csname pn@tie.tsallis.zeroshare\endcsname{13}% tsallis: % of instances with a live cell at delta = 0, up to rounding
