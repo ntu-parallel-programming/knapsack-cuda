@@ -1,13 +1,73 @@
 # knapsack-cuda
 
-Parallel implementations and benchmarks of the differentiable Knapsack and Top-k
-operators of *Differentiable Knapsack and Top-k Operators via Dynamic Programming*
-(Vivier-Ardisson, Sander, Parmentier and Blondel, arXiv:2601.21775,
-[`docs/2601.21775v2.pdf`](docs/2601.21775v2.pdf)).
+GPU implementations and benchmarks of the differentiable Knapsack and Top-k operators of
+*Differentiable Knapsack and Top-k Operators via Dynamic Programming* (Vivier-Ardisson, Sander,
+Parmentier and Blondel, arXiv:2601.21775, [`docs/2601.21775v2.pdf`](docs/2601.21775v2.pdf)).
 The paper's official implementation ([google-deepmind/diff-knapsack](https://github.com/google-deepmind/diff-knapsack))
-is CPU-only Numba. This repository adds reference baselines, a reproducible benchmark
-harness and an evaluation notebook. Custom CUDA kernels come next and plug into the
-same harness.
+is CPU-only Numba. This repository contains:
+
+* five successive CUDA implementations of the smoothed dynamic programs, L0 to L4 (`cuda_v1` to
+  `cuda_v3`), and a differentiable PyTorch layer built on them,
+* CPU and PyTorch baselines, a reproducible benchmark harness, and the measurements used in the
+  paper (`results/rtx4090/`),
+* an evaluation notebook that turns the measurements into the paper's figures, numbers and tables,
+* the paper *Parallelizing Differentiable Knapsack and Top-k Dynamic Programs on GPUs*
+  (NTU-PP-MiniConf 2026), with its LaTeX sources in [`docs/paper/`](docs/paper/).
+
+Main results on an RTX 4090 (Section 4 of the paper): every measured single-precision Knapsack
+training step with 256 to 4096 instances of at least 100 items runs 64× to 137× faster than the
+fastest run of a tuned CPU implementation at several thread counts, and the median speedup for one
+or eight instances with capacities from 10^3 to 10^6 is 48×. At the sizes of the original paper's
+Knapsack experiments (32 instances of at most 100 items), the GPU only matches the CPU.
+
+## Hardware and environment
+
+All measurements in `results/rtx4090/` and in the paper come from one workstation:
+
+| Component | Version |
+|---|---|
+| GPU | NVIDIA GeForce RTX 4090 (Ada Lovelace, compute capability 8.9), 128 SMs, 24 GiB |
+| CPU | Intel Core Ultra 7 265K, 20 cores (8 performance and 12 efficient cores), 20 threads |
+| Memory | 32 GB, of which 28 GB are assigned to WSL2 (27.4 GiB visible to Linux) |
+| Operating system | Windows 11 with WSL2, Ubuntu 22.04 (kernel 6.6.87.2-microsoft-standard-WSL2) |
+| Driver and CUDA | NVIDIA driver 591.86, CUDA Toolkit 12.6 (nvcc V12.6.85), g++ 11.4.0 |
+| Python packages | Python 3.12.16, PyTorch 2.14.1 (cu126 build), NumPy 2.5.5, Numba 0.68.1 (OpenMP threading layer) |
+| Profiler | Nsight Compute 2024.3.2 |
+
+The GPU clocks were not locked. `results/rtx4090/env.json` records the hardware and package
+versions together with the git commit and options of every run, and `results/rtx4090/profile_env.json`
+those of the profiling run. The kernels were developed and tested only on this GPU (sm_89).
+Reproducing the measurements needs an NVIDIA GPU with cooperative launch support (for `cuda_v3`), a
+CUDA Toolkit whose major version matches the PyTorch build, Python 3.12 or 3.13 and
+[uv](https://docs.astral.sh/uv/). Without a GPU, the tests run the kernels on a CPU emulator.
+
+## Reproducing the paper
+
+The measurements are committed, so the paper can be rebuilt from them without a GPU:
+
+```bash
+uv sync --extra cpu
+uv run jupyter nbconvert --to notebook --execute notebooks/evaluation.ipynb --output-dir /tmp --output evaluation-executed.ipynb
+cd docs/paper && make
+```
+
+The notebook reads `results/rtx4090/` and writes the paper's figures, numbers and tables to
+`docs/paper/figures/` and `docs/paper/generated/`. Building the PDF needs TeX Live 2023 or later
+(see [`docs/paper/README.md`](docs/paper/README.md)).
+
+To measure everything again on a GPU machine, follow [Setup](#setup-on-the-rtx-4090-machine-windows--wsl2)
+and then run, in this order:
+
+| Step | Command | Time on the RTX 4090 | Output in `results/<device-tag>/` |
+|---|---|---|---|
+| 1. GPU smoke check | `bash scripts/gpu_smoke.sh` | about ten minutes | nothing (the quick suite goes to the ignored `results/_smoke/`) |
+| 2. Main suites | `bash scripts/run_benchmarks.sh` | several hours | `suite_a.csv`, `suite_b.csv`, `cpu_scaling.csv`, `ablation.csv`, `env.json` |
+| 3. Follow-up experiments | `bash scripts/run_followup.sh` | about two hours | `followup.csv`, `latency.json` |
+| 4. Hardware counters | `bash scripts/run_profiling.sh` | about half an hour | `profile.csv`, `profile_env.json` |
+
+Step 4 reuses the launches tuned in step 2, so it comes after it. Then run the notebook with
+`KNAPSACK_PAPER_TAG=<device-tag>` to build the paper's figures, numbers and tables from the new
+directory. Each step is described in detail below.
 
 ## Repository layout
 
@@ -18,7 +78,7 @@ src/knapsack_cuda/
   backends/                    Backend interface + implementations
     numba_ref.py               official code "as published"
     numba_opt.py               fixed CPU baseline (headline denominator)
-    torch_naive.py             PyTorch eager framework baseline (CPU / CUDA)
+    torch_naive.py             PyTorch eager framework baseline (CPU / CUDA) and its CUDA-graph variant
     cuda_v1.py                 our first CUDA kernels (and their CPU emulation for tests)
     cuda_v2.py                 the optimisation ladder cuda_v2_rows, cuda_v2_fused, cuda_v2
     cuda_v3.py                 cuda_v3: several blocks per instance (cooperative launch)
@@ -28,7 +88,7 @@ src/knapsack_cuda/
   bench/                       timing, guards, suites, runner, CLI
   analysis/                    loading results and drawing figures
 scripts/gpu_smoke.sh           short GPU check before the overnight run
-scripts/check_kernels_sanitizer.py  runs every cuda_v2 kernel once (for compute-sanitizer)
+scripts/check_kernels_sanitizer.py  runs every cuda_v2 and cuda_v3 kernel once (for compute-sanitizer)
 scripts/run_benchmarks.sh      one-command benchmark run
 scripts/run_benchmarks.py      benchmark CLI
 scripts/run_profiling.sh       one-command Nsight Compute profile of the CUDA ladder
@@ -36,9 +96,13 @@ scripts/run_followup.sh        follow-up experiments (more CPU thread counts, CU
 scripts/measure_latency.py     GPU launch and synchronization latency
 scripts/profile_kernels.py     profiling CLI
 notebooks/evaluation.ipynb     figures from results/, and the paper's figures, numbers and tables
-docs/paper/                    the MiniConf paper (LaTeX sources and compiled main.pdf)
-results/<device-tag>/          committed benchmark results (one directory per machine)
+docs/paper/                    the paper (LaTeX sources, generated figures and tables, compiled PDF)
+docs/2601.21775v2.pdf          the original paper of the operators (for reference)
+docs/final_project.pdf         the course's project description (for reference)
+docs/paper_template.zip        the course's paper template (for reference)
+results/<device-tag>/          committed benchmark results (one directory per machine, rtx4090 for the paper)
 tests/                         correctness tests (pytest)
+LICENSE                        Apache License 2.0
 ```
 
 ## Baselines
@@ -48,6 +112,7 @@ tests/                         correctness tests (pytest)
 | `numba_ref` | The official `diff_knapsack.py`, called unchanged ("as published"). | FP64 | Numba `prange`, batch only (nested `prange` loops are serialised by Numba) |
 | `numba_opt` | Same recursions and `-inf` semantics, with integer instead of string dispatch. **Headline CPU baseline** at all threads. | FP32 / FP64 | Over the batch, or over capacities within each DP row. For batches smaller than the thread count, both strategies are timed once per shape on a 16-row probe before any measurement, and the faster one is used (recorded in `backend_config`) |
 | `torch_naive` | PyTorch eager: batched tensor ops per DP row, Python loop over items. | FP32 / FP64 | Vectorised over (batch, capacity), with O(n) kernel launches |
+| `torch_graph` | The `torch_naive` step captured once per shape in a CUDA graph and replayed (follow-up run). | FP32 / FP64 | Same kernels as `torch_naive`, without the Python loop and the launch overhead |
 
 Why `numba_opt` exists: the official helpers compare string arguments
 (`regularizer == "shannon"`) once per DP cell. Under `parallel=True` the threads then
@@ -267,11 +332,12 @@ hidden-layer forward and backward pass). gamma = 5 throughout (the paper's value
 * Configurations run from small to large, with all implementations of one problem back to back, so
   slow drift (thermals, background load) affects every implementation alike.
 * Before a configuration is measured, each backend gets an untimed per-shape preparation (for
-  `numba_opt`, choosing its parallel strategy, for `cuda_v2`, tuning its launch configuration). One untimed warmup call per configuration then
+  `numba_opt`, choosing its parallel strategy, for `cuda_v2` and `cuda_v3`, tuning their launch configurations). One untimed warmup call per configuration then
   absorbs Numba JIT compilation and CUDA context start-up. Its overhead is reported separately as
   `compile_ms`.
 * Each configuration gets at least 5 timed calls and 0.5 s in total, and at most 100 calls. Once a call exceeds 10 s, 3 calls are taken.
   CUDA calls are timed with CUDA events around a synchronised call, CPU calls with `perf_counter_ns`.
+  The GPU clocks are not locked.
 * Guards keep a run bounded: configurations whose estimated memory (DP tables plus a measured
   per-backend headroom) exceeds 80% of free memory are
   recorded as `oom_predicted`. A call over `--max-call-seconds` (60 s) is recorded as
@@ -389,11 +455,11 @@ otherwise the same cases (and seeds) as suites A and B. `load_results` adds a `b
 | `kernel_us` | device time per tiny kernel when the kernels are already queued (CUDA events) |
 | `graph_kernel_us` | the same, when the kernels are replayed from a CUDA graph |
 
-The profiling (`scripts/run_profiling.sh`) now also collects the FP64 and FMA pipe utilization
+The profiling (`scripts/run_profiling.sh`) also collects the FP64 and FMA pipe utilization
 (`sm__pipe_fp64_cycles_active`, `sm__pipe_fma_cycles_active`). The FMA pipe also executes integer
-multiply-adds such as index arithmetic, so read it with care for FP64 kernels. Run the profiling again,
-without `--resume`, to add these columns to `profile.csv`. It rewrites the file as it goes, so if that
-run is aborted, restore the committed profile with `git checkout results/<device-tag>/profile.csv`.
+multiply-adds such as index arithmetic, so read it with care for FP64 kernels. A profiling run rewrites
+`profile.csv` as it goes, so if a run is aborted, restore the committed profile with
+`git checkout results/<device-tag>/profile.csv`.
 
 ## Evaluation notebook
 
@@ -430,10 +496,20 @@ Left out on purpose to keep the kernels verifiable before the deadline: pipelini
 multi-block sweeps with per-block flags instead of a grid-wide barrier, CUDA graphs for the
 small-problem launch overhead, a compile-time choice of shared or global rows (so the compiler
 can emit shared-memory loads and stores), faster sampling (Algorithm 3), and sub-warp groups for
-very narrow Top-k rows.
+very narrow Top-k rows. The paper also lists what was not measured: the time of the launch tuning,
+and the effect of the layer on end-to-end training.
 
 ## License and attribution
 
-`src/knapsack_cuda/reference/diff_knapsack.py` is Copyright 2026 Google LLC and is distributed
-under the Apache License 2.0 (see `src/knapsack_cuda/reference/LICENSE` and its README for the
-upstream commit and checksum).
+Copyright 2026 the knapsack-cuda authors. The code in this repository is licensed under the Apache
+License 2.0 (see [`LICENSE`](LICENSE)), except for the following files, which keep their own terms:
+
+* `src/knapsack_cuda/reference/diff_knapsack.py` is Copyright 2026 Google LLC and is distributed
+  under the Apache License 2.0 (see `src/knapsack_cuda/reference/LICENSE` and its README for the
+  upstream commit and checksum).
+* `docs/paper/acmart.cls` and `docs/paper/ACM-Reference-Format.bst` belong to the ACM `acmart`
+  class and are distributed under the LaTeX Project Public License 1.3c
+  (`docs/paper/LICENSE-acmart.txt`).
+* `docs/2601.21775v2.pdf` is the original paper by Vivier-Ardisson et al. (arXiv:2601.21775), and
+  `docs/final_project.pdf` and `docs/paper_template.zip` are the course's project description and
+  paper template. They are included for reference, and their copyright remains with their authors.
