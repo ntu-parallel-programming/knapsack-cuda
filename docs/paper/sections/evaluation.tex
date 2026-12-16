@@ -74,11 +74,16 @@ cases.
 
 \begin{table}[t]
   \caption{Speedup of a training step of L4 with tuned launches over the fastest Numba-Opt run of
-    at least the same precision, for all three regularizers. A and B name the suites. $N$ counts the cases and Slower the share of them in which L4
-    is slower. The last column is the median speedup over the faster PyTorch variant (eager or graph) on
-    the cases that L4 and at least one PyTorch variant measured.}
+    at least the same precision, for all three regularizers. A and B name the suites. Large and Original
+    are the Suite~A Knapsack cases with $B\ge 256$ and $n\ge 100$ and with $B=32$ and $n\le 100$, the
+    sizes of the original experiments. $N$ counts the cases and Slower the share of them in which L4 is
+    slower. Fixed is the median speedup of L4 with the fixed launch rule, measured in the follow-up run,
+    whose steps shorter than a millisecond vary between runs (Section~\ref{sec:fixed}). The last column
+    is the median speedup over the faster PyTorch variant (eager or graph) on the cases that L4 and at
+    least one PyTorch variant measured.}
   \label{tab:summary}
   \small
+  \setlength{\tabcolsep}{3pt}
   \input{generated/tab_summary}
 \end{table}
 
@@ -96,8 +101,9 @@ cases.
   \label{fig:step}
 \end{figure*}
 
-Table~\ref{tab:summary} summarizes the speedup of a training step with tuned launches. For the Knapsack
-layer in FP32,
+L4 is one to two orders of magnitude faster than the CPU on large FP32 Knapsack problems, and its
+advantage shrinks for smaller batches, fewer items and double precision (Table~\ref{tab:summary}).
+For the Knapsack layer in FP32,
 L4 has a median speedup of \pn{a.knap.l4.fp32.median}\x in Suite~A and \pn{b.knap.l4.fp32.median}\x in
 Suite~B, where capacities are larger. In Suite~A the
 FP32 median grows from \pn{a.knap.l4.fp32.b1.median}\x for single instances to
@@ -109,9 +115,8 @@ a median speedup of \pn{a.knap.l4.fp32.shortmedian}\x, against \pn{a.knap.l4.fp3
 longer ones. In FP64 the gains are smaller, a median of \pn{a.knap.l4.fp64.median}\x over the
 \pn{a.knap.l4.fp64.cases} Suite~A Knapsack cases with an FP64 baseline, because this
 consumer GPU executes FP64 arithmetic at a small fraction of its FP32 rate (Section~\ref{sec:counters}).
-At $n=100$ (Figure~\ref{fig:step}), an FP32 step of L4 takes \pn{ex.1.100.l4.fp32}\,ms for one instance, \pn{ex.256.100.l4.fp32}\,ms
-for 256 and \pn{ex.4096.100.l4.fp32}\,ms for 4096. Up to a few hundred instances the step time grows
-little, so the speedup rises, and beyond that the time grows roughly in proportion to the batch.
+Figure~\ref{fig:step} shows why. Up to a few hundred instances the step time of L4 grows little, so the
+speedup rises with the batch, and beyond that the time grows roughly in proportion to the batch.
 
 Part of this gain comes from the algorithm and part from the hardware. L0 stores the same tables as the
 CPU code, so comparing the two approximates the effect of the hardware, although they also differ in
@@ -184,8 +189,8 @@ $n=1000$, so an instance offers little parallelism. In FP32, L4 is slower than t
   \label{fig:capacity}
 \end{figure*}
 
-Suite~B targets the regime in which one block per instance leaves most of the GPU idle: few instances
-with wide rows.
+With few wide instances, L4 is the only level that keeps more than a few SMs busy. Suite~B targets
+this regime, in which one block per instance leaves most of the GPU idle.
 Figure~\ref{fig:capacity} shows the step time of a single instance. The times of L0 and L3 grow linearly
 with the capacity because one block sweeps the whole row. PyTorch is almost flat but slow, and so is
 PyTorch graph at a lower level, which suggests that a fixed cost per row dominates both. L4 spreads a
@@ -210,7 +215,8 @@ for one instance than for eight.
   \input{generated/tab_ablation}
 \end{table*}
 
-In Table~\ref{tab:ablation}, L3 and L4 run the same launches on S1, and
+Every level except L1 contributes on some shapes: L2 on large batches, L3 through better launches and
+L4 on few wide instances. In Table~\ref{tab:ablation}, L3 and L4 run the same launches on S1, and
 their FP32 medians differ by \pn{abl.s1.samelaunch}\%, less than the \pn{abl.s1.spread}\% spread of their
 calls. In Suites A and B, L4 takes a median of \pn{l4l3.tiny.median} times
 as long as L3 with identical launches on steps of at most \pn{l4l3.tinyms}\,ms and \pn{l4l3.long.median}
@@ -277,8 +283,10 @@ hit rate of \pn{prof.b1.l4.l2}\%.
 \subsection{Tuned and Fixed Launches}
 \label{sec:fixed}
 
-Our measurements exclude the launch tuning of L3 and L4, and we did not record its time. A training
-loop whose shapes change would pay it repeatedly, so by default the layer uses a fixed rule that needs no
+The fixed launch rule costs L3 little and L4 more, up to an order of magnitude for a single wide FP64
+instance. Our measurements exclude the launch tuning of L3 and L4, and we did not record its time. A
+training loop with a fixed batch size and capacity pays it once (Section~\ref{sec:tuning}), but one whose
+shapes change would pay it repeatedly, so by default the layer uses a fixed rule that needs no
 timing and gives the same launch to all three kernel families in every run. It takes warp groups for rows
 of at most 128 columns and one block per instance otherwise. L4 adds a grid launch for rows of at least
 \pn{rule.gridmin} columns, with one block of 1024 threads per \pn{rule.cols} columns, capped so that the
@@ -374,7 +382,9 @@ With $\gamma=5+2^{-10}$, so that $\pm\gamma$ is not an integer, \pn{tie.ginishif
 instances have a live cell at the boundary and \pn{tie.ginishift.zeroshare}\% still have one at
 $\delta=0$, but the same perturbation moves the VJP by at most \pn{tie.ginishift.vjp}. Any change in
 rounding, such as an FMA on the GPU, can move $\delta$ across such a boundary. This is consistent with
-the large FP32 Gini VJP error, although we did not rerun the GPU with the shifted temperature. The
+the large FP32 Gini VJP error, although we did not rerun the GPU with the shifted temperature. Both
+one-sided derivatives at such a boundary are valid, as at the kink of a ReLU, so we expect FP32 to be
+usable for training with the Gini regularizer, although we did not verify this with a training run. The
 1.5-Tsallis $Q$ saturates at $|\delta|=2\gamma$, and \pn{tie.tsallis.edgeshare}\% of the instances have a
 live cell there, almost all at $\delta=-2\gamma$, where $Q$ rounds to exactly 1. At $\delta=2\gamma$, where
 only \pn{tie.tsallis.uppershare}\% have one, the derivative goes to 0 continuously, as $\sqrt{Q[i,c]}$, but
