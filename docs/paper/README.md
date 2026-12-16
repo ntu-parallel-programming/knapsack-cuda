@@ -1,14 +1,25 @@
 # Paper: Parallelizing Differentiable Knapsack and Top-k Dynamic Programs on GPUs
 
-NTU-PP-MiniConf 2026 submission in the PPoPP template (acmart, sigplan, 10pt). `main.pdf` is the compiled
-submission version: anonymous, with line numbers. `submission.pdf` is the file uploaded for review, built
-from a clean state with `make submission` (same content as `main.pdf` at that commit).
+NTU-PP-MiniConf 2026 paper in the PPoPP template (acmart, sigplan, 10pt). `main.tex` switches between two
+versions with `\submissiontrue` and `\submissionfalse`:
+
+* `submission.pdf` is the anonymous version with line numbers that was submitted for review. It is kept as
+  submitted, and `make submission` rebuilds it only in submission mode.
+* `camera-ready.pdf` is the final version with the authors, their student IDs and e-mails, and the
+  Workload Distribution section, built with `make camera-ready` in camera-ready mode (the current mode).
+  It also answers the reviews: a shorter abstract, the operator-specific contribution in the introduction,
+  the cost of launch tuning in Section 3, the regimes and the fixed rule in Table 3, and more specific
+  limitations.
+
+`main.pdf` is the latest build of the current mode.
 
 ## Layout
 
 ```
-main.tex                 document setup, \pn macro, acknowledgments
-main.pdf, submission.pdf  compiled paper, and the copy uploaded for review (make submission)
+main.tex                 document setup, mode switch, authors, \pn macro, acknowledgments
+main.pdf                 latest build of the current mode
+submission.pdf           anonymous version submitted for review (make submission)
+camera-ready.pdf         final version with authors and Workload Distribution (make camera-ready)
 sections/*.tex           text of each section (written by hand)
 references.bib           references, each checked against the publisher or arXiv
 figures/*.pdf            data figures, written by notebooks/evaluation.ipynb (do not edit)
@@ -45,14 +56,14 @@ Needs TeX Live 2023 or later (`latexmk`, `texlive-latex-extra`, `texlive-fonts-e
 cd docs/paper && make
 ```
 
-Before submitting:
+Before uploading the camera-ready version:
 
 ```bash
-python docs/paper/check_text.py   # no semicolons or dashes in prose, every number from \pn or a design constant
-pdfinfo docs/paper/main.pdf       # no Author field
-cd docs/paper && make submission  # clean build, copied to submission.pdf for upload
+python docs/paper/check_text.py      # no semicolons or dashes in prose, every number from \pn or a design constant, no \todo left
+cd docs/paper && make camera-ready   # clean build, copied to camera-ready.pdf for upload
 ```
 
-The text is at most 10 pages before the references. For the camera-ready version, switch
-`\submissiontrue` to `\submissionfalse` in `main.tex`, fill in the authors, and add the Workload
-Distribution section that the course requires.
+The Workload Distribution (`sections/workload.tex`) starts as a `\todo` placeholder, which
+`check_text.py` reports until it is written. To rebuild the anonymous version, switch to
+`\submissiontrue` in `main.tex` and run `make submission`. Its main text is at most 10 pages before the
+references, while the camera-ready version, with its author block, may be longer.
