@@ -1,23 +1,17 @@
 % Generated from results/ by notebooks/evaluation.ipynb. Do not edit.
-\begin{tabular}{@{}llrrrrrr@{}}
+\begin{tabular}{@{}llrrrrr@{}}
     \toprule
-    & & & \multicolumn{4}{c}{Over Numba-Opt} & Over \\
-    \cmidrule(lr){4-7}
-    Workload & Prec. & $N$ & Median & Max & Slower & Fixed & PyTorch \\
+    & & & \multicolumn{3}{c}{Over Numba-Opt} & Over \\
+    \cmidrule(lr){4-6}
+    Workload & Prec. & $N$ & Median & Max & Slower & PyTorch \\
     \midrule
-    Knapsack A & FP32 & 96 & 22 & 137 & 17\% & 25 & 39 \\
-     & FP64 & 87 & 4.8 & 48 & 31\% & 4.5 & 14 \\
+    Knapsack A & FP32 & 96 & 22 & 137 & 17\% & 39 \\
+     & FP64 & 87 & 4.8 & 48 & 31\% & 14 \\
     \midrule
-    \quad Large & FP32 & 27 & 106 & 137 & 0\% & 86 & 32 \\
-     & FP64 & 18 & 20 & 48 & 0\% & 19 & 7.5 \\
+    Top-k A & FP32 & 105 & 1.5 & 101 & 46\% & 58 \\
+     & FP64 & 105 & 0.51 & 36 & 59\% & 25 \\
     \midrule
-    \quad Original & FP32 & 12 & 0.99 & 13 & 50\% & 1.1 & 48 \\
-     & FP64 & 12 & 0.69 & 2.6 & 67\% & 0.56 & 26 \\
-    \midrule
-    Top-k A & FP32 & 105 & 1.5 & 101 & 46\% & 1.1 & 58 \\
-     & FP64 & 105 & 0.51 & 36 & 59\% & 0.45 & 25 \\
-    \midrule
-    Knapsack B & FP32 & 78 & 48 & 230 & 0\% & 29 & 35 \\
-     & FP64 & 69 & 16 & 58 & 7\% & 3.1 & 13 \\
+    Knapsack B & FP32 & 78 & 48 & 230 & 0\% & 35 \\
+     & FP64 & 69 & 16 & 58 & 7\% & 13 \\
     \bottomrule
 \end{tabular}

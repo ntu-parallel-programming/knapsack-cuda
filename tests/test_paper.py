@@ -92,11 +92,6 @@ def test_followup_numbers(data):
     # B >= 256 and n >= 100: batches 256 and 4096 with 100 or 1000 items, three regularizers each.
     assert v["a.knap.l4.fp32.big.cases"] == "12"
     assert "a.knap.l4.fp32.orig.median" not in v  # the synthetic grid has no B = 32
-    # Summary table regimes: the large problems exist in the synthetic grid, the original sizes do not.
-    assert v["a.knap.big.l4.fp32.cases"] == "12" and v["a.knap.big.l4h.fp32.median"] != "n/a"
-    assert v["a.knap.orig.l4.fp32.cases"] == "0"
-    table = paper.table_summary(nums)
-    assert "Large" in table and "Original" in table and "Fixed" in table
     # Every synthetic shape has a measured step (only L0 runs out of memory at its largest shape).
     assert v["cases.shapes.measured"] == v["cases.shapes"]
 

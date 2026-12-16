@@ -62,11 +62,6 @@ TINY_MS, LONGER_MS = 0.1, 0.2
 # Suite A regions quoted by the paper: large problems, and the sizes of the original Knapsack experiments.
 BIG_BATCH, BIG_N = 256, 100
 ORIG_BATCH, ORIG_MAX_N = 32, 100
-# Rows of the summary table that split the Suite A Knapsack cases into these two regimes.
-REGIMES = {
-    "big": ("Large", lambda r: (r["batch"] >= BIG_BATCH) & (r["n"] >= BIG_N)),
-    "orig": ("Original", lambda r: (r["batch"] == ORIG_BATCH) & (r["n"] <= ORIG_MAX_N)),
-}
 PYTORCH = ("torch_naive", "torch_graph")
 
 
@@ -451,27 +446,6 @@ def paper_numbers(
             for stat in ("median", "max", "min"):
                 nums.put(f"{key}.l4pt.{p}.{stat}", fmt_x(st[stat]),
                          f"{key} step cuda_v3 over the faster of torch_naive and torch_graph {dtype}, {stat} of {st['cases']} cases")  # fmt: skip
-    # Summary table rows for the Suite A Knapsack regimes: L4 tuned, L4 with the fixed rule, L4 over PyTorch.
-    tuned = gpu_speedups(df, tag, ["cuda_v3"])
-    fixed = gpu_speedups(df, tag, ["cuda_v3_heuristic"])
-    for name, (_label, select) in REGIMES.items():
-        for dtype in ("float32", "float64"):
-            p = PRECISION[dtype].lower()
-            why = f"suite a knapsack {dtype}, regime {name}"
-
-            def pick(frame, why=why, dtype=dtype, select=select):
-                sub = frame[(frame["suite"] == "a") & (frame["constraint"] == "knapsack") & (frame["dtype"] == dtype)]
-                return sub[select(sub)]["speedup"]
-
-            st = _summary_stats(pick(tuned))
-            for stat in ("median", "max"):
-                nums.put(f"a.knap.{name}.l4.{p}.{stat}", fmt_x(st[stat]), f"{why}: cuda_v3 {stat} speedup over the best CPU run")
-            nums.put(f"a.knap.{name}.l4.{p}.slow", fmt_pct(st["slow"]), f"{why}: % of cuda_v3 cases slower than the CPU")
-            nums.put(f"a.knap.{name}.l4.{p}.cases", str(st["cases"]), f"{why}: cuda_v3 cases")
-            nums.put(f"a.knap.{name}.l4h.{p}.median", fmt_x(_summary_stats(pick(fixed))["median"]),
-                     f"{why}: cuda_v3_heuristic median speedup over the best CPU run")  # fmt: skip
-            nums.put(f"a.knap.{name}.l4pt.{p}.median", fmt_x(_summary_stats(pick(l4pt))["median"]),
-                     f"{why}: cuda_v3 median speedup over the faster of torch_naive and torch_graph")  # fmt: skip
     eager = gpu_speedups(df, tag, ["torch_naive"])
     for key, suite, constraint in WORKLOADS:
         for dtype in ("float32", "float64"):
@@ -948,25 +922,21 @@ def table_platform(nums: Numbers) -> str:
 def table_summary(nums: Numbers) -> str:
     v = {k: val for k, (val, _) in nums.items()}
     labels = {"a.knap": "Knapsack A", "a.topk": "Top-k A", "b.knap": "Knapsack B"}
-    rows = [(key, labels[key]) for key, _suite, _c in WORKLOADS]
-    # The Suite A Knapsack regimes follow the Knapsack A rows.
-    rows[1:1] = [(f"a.knap.{name}", f"\\quad {label}") for name, (label, _select) in REGIMES.items()]
     lines = []
-    for i, (key, label) in enumerate(rows):
+    for key, _suite, _c in WORKLOADS:
         for p in ("fp32", "fp64"):
             get = lambda s, k=key, p=p: v.get(f"{k}.l4.{p}.{s}", "n/a")  # noqa: E731
-            fixed = v.get(f"{key}.l4h.{p}.median", "n/a")
             pt = v.get(f"{key}.l4pt.{p}.median", "n/a")
-            name = label if p == "fp32" else ""
-            lines.append(f"    {name} & {p.upper()} & {get('cases')} & {get('median')} & {get('max')} & {get('slow')}\\% & {fixed} & {pt} \\\\")
-        if i < len(rows) - 1:
+            label = labels[key] if p == "fp32" else ""
+            lines.append(f"    {label} & {p.upper()} & {get('cases')} & {get('median')} & {get('max')} & {get('slow')}\\% & {pt} \\\\")
+        if key != WORKLOADS[-1][0]:
             lines.append("    \\midrule")
     body = "\n".join(lines)
     return (
-        "\\begin{tabular}{@{}llrrrrrr@{}}\n    \\toprule\n"
-        "    & & & \\multicolumn{4}{c}{Over Numba-Opt} & Over \\\\\n"
-        "    \\cmidrule(lr){4-7}\n"
-        "    Workload & Prec. & $N$ & Median & Max & Slower & Fixed & PyTorch \\\\\n    \\midrule\n"
+        "\\begin{tabular}{@{}llrrrrr@{}}\n    \\toprule\n"
+        "    & & & \\multicolumn{3}{c}{Over Numba-Opt} & Over \\\\\n"
+        "    \\cmidrule(lr){4-6}\n"
+        "    Workload & Prec. & $N$ & Median & Max & Slower & PyTorch \\\\\n    \\midrule\n"
         f"{body}\n    \\bottomrule\n\\end{{tabular}}\n"
     )
 
