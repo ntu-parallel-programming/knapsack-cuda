@@ -5,6 +5,7 @@
 * no semicolons and no ``--``/``---`` dashes in the prose of sections/*.tex and generated/*.tex
   (comments, math and BibTeX are not prose),
 * every \\pn{key} used by the sections is defined in generated/numbers.tex,
+* no \\todo{} placeholder is left (the camera-ready Workload Distribution starts as one),
 * every number written in the prose (figure descriptions included) is either a \\pn{} value or one of the
   design constants listed in ALLOWED (facts about the code, the hardware or the problem definition, not
   measurements).
@@ -52,6 +53,8 @@ def main() -> int:
     files = sorted((HERE / "sections").glob("*.tex")) + sorted((HERE / "generated").glob("tab_*.tex"))
     for path in files:
         raw = path.read_text()
+        if "\\todo{" in raw:
+            problems.append(f"{path.name}: unfinished \\todo{{}} placeholder")
         for key in re.findall(r"\\pn\{([^}]*)\}", raw):
             if key not in defined:
                 problems.append(f"{path.name}: unknown number key {key}")

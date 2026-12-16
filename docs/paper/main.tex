@@ -1,11 +1,12 @@
-%% NTU-PP-MiniConf 2026 submission, PPoPP template (acmart sigplan, 10pt).
+%% NTU-PP-MiniConf 2026 paper, PPoPP template (acmart sigplan, 10pt). Camera-ready version.
+%% submission.pdf is the anonymous version submitted for review (\submissiontrue).
 %% Build: make (latexmk). Measured numbers, results tables and data figures are written by
 %% notebooks/evaluation.ipynb into generated/ and figures/. Do not edit those files by hand.
 
 %% ---------------- Mode: submission or camera-ready ----------------
 \newif\ifsubmission
-\submissiontrue
-%\submissionfalse
+%\submissiontrue
+\submissionfalse
 
 \ifsubmission
   %% The course requires visible line numbers in the submission, hence the review option.
@@ -32,8 +33,9 @@
   \acmBooktitle{The 32nd ACM SIGPLAN Annual Symposium on Principles and
     Practice of Parallel Programming (PPoPP '27), March 20--24, 2027,
     Salt Lake City, UT, USA}
-  \acmISBN{978-x-xxxx-xxxx-x/2027/03}
-  \acmDOI{10.1145/nnnnnnn.nnnnnnn}
+  %% The course issues no ACM rights form, so the template's placeholder ISBN and DOI are left empty.
+  \acmISBN{}
+  \acmDOI{}
 \fi
 
 \usepackage{booktabs}
@@ -64,11 +66,42 @@
 
 \title{Parallelizing Differentiable Knapsack and Top-k Dynamic Programs on GPUs}
 
-\author{Anonymous Author(s)}
+%% Student IDs are printed below each name with \position.
+\author{Hao-Quan Liu}
 \affiliation{%
-  \institution{Anonymous Institution}
+  \position{R15922058}
+  \institution{National Taiwan University}
+  \city{Taipei}
   \country{Taiwan}
 }
+\email{r15922058@csie.ntu.edu.tw}
+
+\author{Pin-Wei Huang}
+\affiliation{%
+  \position{R14921010}
+  \institution{National Taiwan University}
+  \city{Taipei}
+  \country{Taiwan}
+}
+\email{r14921010@ntu.edu.tw}
+
+\author{Shih-Chun Lin}
+\affiliation{%
+  \position{R14922191}
+  \institution{National Taiwan University}
+  \city{Taipei}
+  \country{Taiwan}
+}
+\email{r14922191@csie.ntu.edu.tw}
+
+\author{He-Cheng Yu}
+\affiliation{%
+  \position{R15922014}
+  \institution{National Taiwan University}
+  \city{Taipei}
+  \country{Taiwan}
+}
+\email{r15922014@csie.ntu.edu.tw}
 
 \begin{abstract}
 \input{sections/abstract}
@@ -101,6 +134,7 @@
 \input{sections/evaluation}
 \input{sections/related}
 \input{sections/conclusion}
+\input{sections/workload}
 
 \begin{acks}
 The authors used Claude (Anthropic) to assist with this work.

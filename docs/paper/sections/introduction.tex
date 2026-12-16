@@ -30,7 +30,8 @@ and suggest recomputation as a remedy.
 
 We run these DPs on a GPU and measure what each design decision contributes. We are not aware of other GPU kernels for these operators. Besides standard techniques such
 as shared memory and warp-level execution, our kernels recompute the marginals inside the backward sweep of the
-VJP instead of storing them, and choose per shape between warp, block and multi-block execution. We make the following contributions.
+VJP instead of storing them, and choose per shape between warp, block and multi-block execution.
+Recomputing the marginals is the part most specific to these operators. We make the following contributions.
 \begin{itemize}
   \item We design five successive CUDA implementations, L0 to L4. Each of L1 to L4 adds one
     optimization to the previous level: rows in shared memory, fused reductions with recomputation, one

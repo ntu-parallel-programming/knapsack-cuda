@@ -374,7 +374,9 @@ With $\gamma=5+2^{-10}$, so that $\pm\gamma$ is not an integer, \pn{tie.ginishif
 instances have a live cell at the boundary and \pn{tie.ginishift.zeroshare}\% still have one at
 $\delta=0$, but the same perturbation moves the VJP by at most \pn{tie.ginishift.vjp}. Any change in
 rounding, such as an FMA on the GPU, can move $\delta$ across such a boundary. This is consistent with
-the large FP32 Gini VJP error, although we did not rerun the GPU with the shifted temperature. The
+the large FP32 Gini VJP error, although we did not rerun the GPU with the shifted temperature. Both
+one-sided derivatives at such a boundary are valid, as at the kink of a ReLU, so we expect FP32 to be
+usable for training with the Gini regularizer, but we did not verify this with a training run. The
 1.5-Tsallis $Q$ saturates at $|\delta|=2\gamma$, and \pn{tie.tsallis.edgeshare}\% of the instances have a
 live cell there, almost all at $\delta=-2\gamma$, where $Q$ rounds to exactly 1. At $\delta=2\gamma$, where
 only \pn{tie.tsallis.uppershare}\% have one, the derivative goes to 0 continuously, as $\sqrt{Q[i,c]}$, but
