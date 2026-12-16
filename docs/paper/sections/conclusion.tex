@@ -14,31 +14,20 @@ instance in FP32. On an RTX~4090 with tuned launches, every measured FP32 traini
 most small batches of short instances and most Top-k cases with few instances or few items, the CPU
 remains faster.
 
-Three of our choices carry over to other differentiable DPs with a forward-backward structure, such as
-soft-DTW~\cite{cuturi2017softdtw} and CTC~\cite{graves2006ctc}: recomputing the backward marginals
-inside the VJP instead of storing them, choosing the execution granularity per shape, and testing
-barriers with an emulator that runs the threads in adversarial orders.
-
 \paragraph{Limitations.} We measure the operators, not end-to-end training. If the layer takes a share
-$f$ of a training step and becomes $s$ times faster, the step becomes $1/((1-f)+f/s)$ times faster. For
-large problems the gain therefore approaches $1/(1-f)$, while at the original sizes the layer itself
-gains nothing, and any gain would come from avoiding the copies between device and host that a CPU layer
-needs. All results come from one consumer GPU with little FP64 throughput and one hybrid desktop CPU
-under WSL2, with unlocked GPU clocks and one random problem per shape. Conclusions that depend on this
-GPU, such as FP64 steps being limited by arithmetic and the number of SMs that multi-block execution can
-use, may change on data-center GPUs under Linux. The headline results use tuned launches, whose tuning
-time we did not measure. Section~\ref{sec:tuning} bounds the number of candidates, and
-Section~\ref{sec:fixed} quantifies the fixed rule that avoids tuning. Steps shorter than a millisecond
-vary considerably between runs, so their comparisons across our two runs are uncertain. The CPU baseline
-takes the fastest run of both days, but Numba-Opt allocates new tables in every call and does not fuse like L2,
-while our GPU implementations reuse memory through the caching allocator of PyTorch. A
-CPU baseline that reuses its buffers would make the comparison fairer. The PyTorch baselines are our
-own, and we did not evaluate compilers such as \texttt{torch.compile}~\cite{ansel2024pytorch2}.
+$f$ of a training step with a CPU layer and becomes $s$ times faster on the GPU, the step becomes
+$1/((1-f)+f/s)$ times faster. For the large FP32 problems above, $s$ is at least
+\pn{a.knap.l4.fp32.big.min}, so the gain is close to its limit $1/(1-f)$ unless $f$ is close to one. All results come from one consumer GPU with little FP64 throughput
+and one hybrid desktop CPU under WSL2, with unlocked GPU clocks and one random problem per shape, and may
+differ on data-center GPUs under Linux. The headline results use tuned launches, whose tuning time we did
+not measure. Steps shorter than a millisecond vary
+considerably between runs, so their comparisons across our two runs are uncertain. The CPU baseline
+takes the fastest run of both days, but Numba-Opt allocates new tables in every call and does not fuse
+like L2. The PyTorch baselines are our own, and we did not evaluate compilers such as
+\texttt{torch.compile}~\cite{ansel2024pytorch2}.
 
 \paragraph{Future work.} Checkpointing a few rows would bring the memory of the VJP below $O(BnC)$,
 replaying an L4 step from a CUDA graph would cut its launch costs (\pn{lat.kernel}\,\textmu s per queued
 kernel from a stream, \pn{lat.graph}\,\textmu s from a graph), and a fixed rule that sizes the grid by
 the number of SMs might narrow the gap to tuned launches. Packing several Top-k instances into one warp
-with sub-warp groups would put the idle lanes of narrow rows to work. Measuring the tuning time, a CPU
-baseline that reuses its buffers, data-center GPUs and an end-to-end training run would close the gaps
-listed above.
+could put the idle lanes of narrow rows to work.

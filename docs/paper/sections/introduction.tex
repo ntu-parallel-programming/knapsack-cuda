@@ -28,13 +28,10 @@ our single-precision Knapsack benchmarks, whether it runs eagerly or is replayed
 (Section~\ref{sec:eval}). The authors also name the $O(nC)$ memory of the stored tables as a limitation
 and suggest recomputation as a remedy.
 
-We run these DPs on a GPU and measure what each design decision contributes. We are not aware of other GPU kernels for these operators. Most of our optimizations are
-standard GPU techniques, such as shared memory, kernel fusion and warp-level execution. The step
-specific to these operators is a restructured VJP: its backward sweep recomputes the marginal
-probabilities from the stored pick probabilities instead of reading a stored table, and the row sums are
-fused into the sweeps. We also choose per shape between warp, block and multi-block execution, because
-the parallelism of a row spans almost seven orders of magnitude in our benchmarks. We make the
-following contributions.
+We run these DPs on a GPU and measure what each design decision contributes. We are not aware of other GPU kernels for these operators. Besides standard techniques such
+as shared memory and warp-level execution, our kernels recompute the marginals inside the backward sweep of the
+VJP instead of storing them, and choose per shape between warp, block and multi-block execution.
+Recomputing the marginals is the part most specific to these operators. We make the following contributions.
 \begin{itemize}
   \item We design five successive CUDA implementations, L0 to L4. Each of L1 to L4 adds one
     optimization to the previous level: rows in shared memory, fused reductions with recomputation, one
@@ -43,21 +40,21 @@ following contributions.
     from five to two. A CPU emulator turns missing barriers into deterministic errors
     (Section~\ref{sec:design}).
   \item We evaluate them on an RTX~4090 over \pn{cases.shapes.measured} problem shapes, three regularizers and
-    single and double precision (FP32 and FP64) against the official CPU code, a tuned CPU implementation at
+    two precisions against the official CPU code, a tuned CPU implementation at
     several thread counts and a PyTorch implementation, run eagerly and as a CUDA graph. We break down
     the gains with an ablation and Nsight Compute counters, compare tuned launches with the fixed launch
     rule of our PyTorch layer and report the regimes in which the GPU is slower
     (Section~\ref{sec:eval}).
-  \item We name the choices that carry over to other differentiable DPs with a forward-backward
-    structure (Section~\ref{sec:conclusion}).
 \end{itemize}
 
-On an RTX~4090 with tuned launches, every measured FP32 training step of the Knapsack layer with 256
-to 4096 instances of at least 100 items is \pn{a.knap.l4.fp32.big.min}\x to
-\pn{a.knap.l4.fp32.big.max}\x faster than the fastest measured CPU run that is at least as precise, and
-one or eight instances with capacities up to one million run a median of \pn{b.knap.l4.fp32.median}\x
-faster, or \pn{b.knap.l4h.fp32.median}\x with the fixed launch rule that the layer uses by default. At
-the sizes of the Knapsack experiments of the original paper, $B=32$ and $n\le 100$, L4 only matches the
-CPU in FP32, with a median of \pn{a.knap.l4.fp32.orig.median}\x. The GPU is slower than the CPU for most
-small batches of short instances, where fixed costs such as kernel launches dominate, and for most Top-k
-cases with few instances or few items (Section~\ref{sec:eval}).
+In the training regime of our benchmark, the final implementation (L4) with tuned launches has a median speedup of
+\pn{a.knap.l4.fp32.median}\x for a single-precision (FP32) training step of the Knapsack layer, over the
+fastest measured CPU run that is at least as precise. The speedup depends strongly on the number and size of the instances. With 256 to 4096 instances of
+at least 100 items, every measured FP32 case is \pn{a.knap.l4.fp32.big.min}\x to \pn{a.knap.l4.fp32.big.max}\x faster.
+At the sizes of the Knapsack experiments of the original paper, $B=32$ and $n\le 100$, L4 only matches the
+CPU in FP32, with a median of \pn{a.knap.l4.fp32.orig.median}\x. For one or eight instances with capacities up to
+one million the median is \pn{b.knap.l4.fp32.median}\x, and
+\pn{b.knap.l4h.fp32.median}\x with the fixed launch rule. The GPU is slower than the CPU for most small batches
+of short instances, where fixed costs such as kernel launches dominate, and for most Top-k cases with few
+instances or few items. L4 is slower in \pn{a.topk.l4.fp32.slow}\% of all Top-k cases in FP32 and
+\pn{a.topk.l4.fp64.slow}\% in double precision (FP64).

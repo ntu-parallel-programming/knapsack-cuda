@@ -56,21 +56,20 @@ few additional arithmetic operations per cell for a large reduction in memory tr
 trade-off that the authors of the operator suggest for large capacities~\cite{vivierardisson2026knapsack}.
 
 \subsection{L3: Warp Groups and Autotuning}
-\label{sec:tuning}
 
 For Top-k and for small capacities a row has few columns, yet L0 to L2 still give each instance a block
 of its own whose threads meet at a barrier after every row. L3 introduces warp groups: one warp of 32 threads handles one
 instance and synchronizes with a warp barrier, and up to four instances share a block of 128 threads.
 The best launch depends on the batch size, the row width and the kernel family (value, layer or
-VJP), so L3 tunes it. Before a combination of batch size, row width, problem, regularizer and
-precision is first used, each candidate runs once untimed and three times timed on a probe with the same
-batch and width but only enough rows to exceed the L2 cache a few times, at most $n$. The candidates are
-warp groups and blocks from 64 threads up to the next power of two of the row width, at most six per
-kernel family. The fastest one is kept for that combination and kernel family, also for problems that
-differ only in $n$, so a training loop with a fixed batch size and capacity tunes only once. The cost of
-tuning depends on the shape, because slow candidates are timed as well, and we did not measure it.
-Unless stated otherwise, our measurements use these tuned launches, and Section~\ref{sec:fixed} compares
-them with the fixed rule that the layer uses by default and that needs no tuning.
+VJP), so L3 tunes it. Before a combination of batch size, row width, problem and regularizer is first
+used, each candidate (warp groups, or blocks from 64 threads up to the next power of two of the row
+width, at most six per kernel family) runs on a probe with the same batch and width but only enough rows
+to exceed the L2 cache a few times, at most $n$. The fastest one is kept for that combination and kernel
+family, also for problems that differ only in $n$, so a training loop with a fixed batch size and
+capacity tunes only once. The cost of tuning depends on the shape, because slow candidates are timed as
+well. Unless stated otherwise, our measurements use these
+tuned launches, and Section~\ref{sec:fixed} compares them with the fixed rule that the layer uses by
+default.
 
 \subsection{L4: Several Blocks per Instance}
 
@@ -88,10 +87,9 @@ so the results of a given launch configuration are bitwise reproducible. To choo
 from the decision of L3 and, for each kernel family, also times up to two grid launches with blocks of 256
 or 1024 threads and as many blocks per instance as can be resident, at most one per 256 or 1024 columns
 and at least two. It
-switches to the faster grid launch only if that is at least 10\% faster on the probe. A shape thus times
-at most eight candidates per kernel family. When no grid launch fits, for example with many instances, L4 keeps the launch of
-L3 and runs its kernels. Only a grid launch that the user forces can exceed the residency limit, and L4
-then raises an error instead of falling back.
+switches to the faster grid launch only if that is at least 10\% faster on the probe. Each kernel family
+thus has at most eight candidates. When no grid launch fits, L4 keeps the launch of L3. Only a grid
+launch that the user forces can be refused, and L4 then raises an error instead of falling back.
 The price of this level is one grid barrier per row, which sets a lower bound on the time of a sweep
 when rows are short (Figure~\ref{fig:capacity}).
 
