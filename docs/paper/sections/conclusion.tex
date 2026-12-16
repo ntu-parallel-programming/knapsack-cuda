@@ -15,8 +15,8 @@ most small batches of short instances and most Top-k cases with few instances or
 remains faster.
 
 \paragraph{Limitations.} We measure the operators, not end-to-end training. If the layer takes a share
-$f$ of a training step with a CPU layer and becomes $s$ times faster on the GPU, the step becomes
-$1/((1-f)+f/s)$ times faster. For the large FP32 problems above, $s$ is at least
+$f$ of an end-to-end training step with a CPU layer and becomes $s$ times faster on the GPU, the
+end-to-end step becomes $1/((1-f)+f/s)$ times faster. For the large FP32 batches above, $s$ is at least
 \pn{a.knap.l4.fp32.big.min}, so the gain is close to its limit $1/(1-f)$ unless $f$ is close to one. All results come from one consumer GPU with little FP64 throughput
 and one hybrid desktop CPU under WSL2, with unlocked GPU clocks and one random problem per shape, and may
 differ on data-center GPUs under Linux. The headline results use tuned launches, whose tuning time we did

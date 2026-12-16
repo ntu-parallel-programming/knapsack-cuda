@@ -16,9 +16,9 @@ and change only how they run on GPUs.
 \paragraph{Dynamic programming on GPUs.} Boyer et al.~\cite{boyer2012knapsack} solve the 0-1 Knapsack
 problem exactly on a GPU with a row-parallel DP and compress the table that the backtracking needs.
 Huang and Chou~\cite{huang2022mckp} exploit classes of items with equal values or weights to improve the
-memory access efficiency of the exact DP. We do not group items in this way, because only the Shannon
-operator is invariant to the order of the items and training needs the marginal probability and the
-gradient of every item.
+memory access efficiency of the exact DP. We do not group items in this way, because grouping would
+change the Gini and 1.5-Tsallis operators, which depend on the order of the items, and because training
+needs the marginal probability and the gradient of every item.
 CUDASW++~\cite{liu2009cudasw} accelerates Smith-Waterman alignment, a DP with an anti-diagonal
 wavefront, for database searches. Differentiable DPs also run on GPUs. The connectionist temporal classification (CTC) loss of speech
 recognition~\cite{graves2006ctc} is a forward-backward DP with widely used GPU implementations, and
